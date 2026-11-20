@@ -25,7 +25,7 @@ def bootstrap_median(values, blocks=None, *, draws=5000, seed=7256):
             samples.append(statistics.median(rng.choices(values, k=len(values))))
     else:
         by_day = defaultdict(list)
-        for block, value in zip(blocks, values):
+        for block, value in zip(blocks, values, strict=True):
             by_day[block // 10].append(value)
         for _ in range(draws):
             sample = [
@@ -45,7 +45,7 @@ def interval(pairs):
     draws = []
     for _ in range(5000):
         sample = [pair for group in by_day.values() for pair in rng.choices(group, k=len(group))]
-        left, right = zip(*sample)
+        left, right = zip(*sample, strict=True)
         right_mid = statistics.median(right)
         if right_mid == 0:
             continue
@@ -149,7 +149,7 @@ def spread_ms(values):
 
 def per_day_medians(values, blocks):
     by_day = defaultdict(list)
-    for block, value in zip(blocks, values):
+    for block, value in zip(blocks, values, strict=True):
         by_day[block // 10].append(value)
     return {day: statistics.median(group) for day, group in sorted(by_day.items())}
 

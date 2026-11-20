@@ -4,7 +4,7 @@ Unit and property tests exercise harness helpers without launching cloud boxes: 
 
 ## Sub-features
 
-- `unittest-modules` runs `python -m unittest test_benchpress test_providers test_allocation test_allocation_model test_cleanup`.
+- `unittest-modules` runs `python -m unittest test_benchpress test_providers test_allocation test_allocation_model test_cleanup test_architecture`.
 - `hegel-properties` runs `python test_properties.py` (hegel tests printed then executed).
 
 ## How to get to it (user POV)

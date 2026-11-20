@@ -111,17 +111,17 @@ class CleanupRestartTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.out = self.root / "experiment"
-        self.options = dict(
-            pilot=True,
-            start_date=None,
-            client_region="us-east",
-            providers=["modal", "namespace"],
-            seed=7256,
-            mode="standard",
-            workloads=["token"],
-            variant="default",
-            concurrency=2,
-        )
+        self.options = {
+            "pilot": True,
+            "start_date": None,
+            "client_region": "us-east",
+            "providers": ["modal", "namespace"],
+            "seed": 7256,
+            "mode": "standard",
+            "workloads": ["token"],
+            "variant": "default",
+            "concurrency": 2,
+        }
         self.save_options()
 
     def save_options(self):
@@ -349,12 +349,12 @@ class CleanupRestartTests(unittest.TestCase):
 
     def test_resolution_is_exact_and_uncertain_outcomes_stay_blocked(self):
         row = self.fail_first("creation_unconfirmed")
-        kwargs = dict(
-            resolved_by="operator",
-            allocation_scope="fake exact creation",
-            evidence="authoritative terminal evidence",
-            confirmed_outcome="absent",
-        )
+        kwargs = {
+            "resolved_by": "operator",
+            "allocation_scope": "fake exact creation",
+            "evidence": "authoritative terminal evidence",
+            "confirmed_outcome": "absent",
+        }
         for change in (
             {"confirmed_outcome": "unknown"},
             {"evidence": " "},
@@ -390,12 +390,12 @@ class CleanupRestartTests(unittest.TestCase):
 
     def test_resolution_persistence_failures_leave_restart_blocked(self):
         row = self.fail_first()
-        kwargs = dict(
-            resolved_by="operator",
-            allocation_scope="fake exact allocation",
-            evidence="terminal deletion receipt",
-            confirmed_outcome="removed",
-        )
+        kwargs = {
+            "resolved_by": "operator",
+            "allocation_scope": "fake exact allocation",
+            "evidence": "terminal deletion receipt",
+            "confirmed_outcome": "removed",
+        }
         directory = self.out / "cleanup-resolutions"
         before = (self.out / "attempts.jsonl").read_bytes()
         # Every publication syncs the parent, even when an earlier failure left the directory.

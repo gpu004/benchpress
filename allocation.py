@@ -6,19 +6,32 @@ import json
 import os
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from constants import WORKLOADS
-from providers import PROVIDERS, allocation_identity, recover_allocation
+from domain import (
+    CLEANUP_PROVEN,
+    CLEANUP_WARNINGS,
+    LEGACY_OUTCOMES,
+    PROVIDERS,
+    SCENARIOS,
+    TRANSITIONS,
+    WORKLOADS,
+    Cleanup,
+    Outcome,
+    Phase,
+    Scenario,
+)
+from providers import allocation_identity, recover_allocation
 
-PHASES = ("create_pending", "allocated", "cleanup_confirmed", "result_committed")
+PHASES = tuple(member.value for member in Phase)
+OUTCOMES = tuple(member.value for member in Outcome)
 KEY_FIELDS = ("block", "workload", "provider", "scenario")
-CLEANUP_WARNINGS = ("failed", "creation_unconfirmed")
 
 
 def timestamp():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def sync_directory(path):
@@ -46,6 +59,14 @@ def durable_json(path, value):
             os.unlink(temporary)
 
 
+def write_attempt(stream, row):
+    """Append one result row; it is durable (file and directory fsync) on return."""
+    stream.write(json.dumps(row, allow_nan=False) + "\n")
+    stream.flush()
+    os.fsync(stream.fileno())
+    sync_directory(Path(stream.name).parent)
+
+
 def durable_directory(path):
     if path.exists():
         return
@@ -56,7 +77,7 @@ def durable_directory(path):
 
 def attempt_key(row):
     return tuple(
-        row.get(field, "standard" if field == "scenario" else None) for field in KEY_FIELDS
+        row.get(field, Scenario.STANDARD if field == "scenario" else None) for field in KEY_FIELDS
     )
 
 
@@ -138,7 +159,7 @@ def cleanup_receipt(out, *, row=None, entry=None):
             receipt = json.loads(path.read_text())
             if not isinstance(receipt, dict):
                 continue
-            common = receipt.get("confirmed_outcome") in ("removed", "absent", "terminal") and all(
+            common = receipt.get("confirmed_outcome") in OUTCOMES and all(
                 isinstance(receipt.get(field), str) and receipt[field].strip()
                 for field in ("resolved_by", "resolved_at", "allocation_scope", "evidence")
             )
@@ -154,7 +175,7 @@ def cleanup_receipt(out, *, row=None, entry=None):
                 if (
                     receipt.get("attempt_id") != cleanup_attempt_id(row)
                     or receipt.get("allocation") != resource_identity(row)
-                    or receipt.get("confirmed_outcome") not in ("removed", "absent")
+                    or receipt.get("confirmed_outcome") not in LEGACY_OUTCOMES
                 ):
                     continue
             else:
@@ -179,10 +200,7 @@ def cleanup_resolved(row, out, journal=None):
         journal.validate_result(entry.state, row)
         if row != entry.state.get("result"):
             raise entry.blocked("saved result differs from journal")
-        if entry.state["phase"] in (
-            "cleanup_confirmed",
-            "result_committed",
-        ) and not entry.state.get("cleanup_receipt"):
+        if entry.state["phase"] in CLEANUP_PROVEN and not entry.state.get("cleanup_receipt"):
             return True
     return cleanup_receipt(out, row=row, entry=entry) is not None
 
@@ -209,25 +227,47 @@ def require_cleanup_resolved(rows, out, journal=None):
 
 
 class Allocation:
+    """One journaled allocation. ``allocated``/``cleaned``/``committed`` are the only
+    ways to change its phase, and each checks the edge against ``domain.TRANSITIONS``."""
+
     def __init__(self, journal, state):
         self.journal = journal
         self.state = state
         self.path = journal.path / (state["allocation_id"] + ".json")
 
-    def save(self, **changes):
+    def save(self, *, _phase=None, **changes):
+        """The single durable write for this allocation. Only ``_advance`` passes
+        ``_phase``; any other phase change is refused."""
+        if "phase" in changes:
+            raise TypeError(
+                "Change an allocation phase with allocated(), cleaned(), or committed()"
+            )
         state = {**self.state, **changes, "updated_at": timestamp()}
+        if _phase is not None:
+            state["phase"] = _phase
         durable_json(self.path, state)
         self.state = state
+
+    def _advance(self, phase, **changes):
+        current = Phase(self.state["phase"])
+        if phase not in TRANSITIONS[current]:
+            raise RecoveryBlocked(
+                f"Allocation {self.path} cannot move from {current} to {phase}; scheduling blocked"
+            )
+        self.save(_phase=phase, **changes)
 
     def allocated(self, box_id):
         if not isinstance(box_id, str) or not box_id:
             raise RecoveryBlocked(f"Allocation {self.path} has no returned box ID")
         if self.state["box_id"] not in (None, box_id):
             raise RecoveryBlocked(f"Allocation {self.path} changed its box ID")
-        self.save(phase="allocated", box_id=box_id, allocated_at=timestamp())
+        self._advance(Phase.ALLOCATED, box_id=box_id, allocated_at=timestamp())
 
     def cleaned(self, **receipt):
-        self.save(phase="cleanup_confirmed", cleanup_confirmed_at=timestamp(), **receipt)
+        self._advance(Phase.CLEANUP_CONFIRMED, cleanup_confirmed_at=timestamp(), **receipt)
+
+    def committed(self):
+        self._advance(Phase.RESULT_COMMITTED, result_committed_at=timestamp())
 
     def blocked(self, reason):
         state = self.state
@@ -284,7 +324,7 @@ class AllocationJournal:
             raise ValueError("invalid attempt key")
         if key["provider"] not in PROVIDERS or key["workload"] not in WORKLOADS:
             raise ValueError("invalid provider/workload")
-        if key["scenario"] not in ("standard", "resume", "burst"):
+        if key["scenario"] not in SCENARIOS:
             raise ValueError("invalid scenario")
         if state["name"] != "benchpress-" + allocation_id:
             raise ValueError("invalid remote name")
@@ -301,15 +341,15 @@ class AllocationJournal:
             not isinstance(state["box_id"], str) or not state["box_id"]
         ):
             raise ValueError("invalid box ID")
-        if state["phase"] == "allocated" and state["box_id"] is None:
+        if state["phase"] == Phase.ALLOCATED and state["box_id"] is None:
             raise ValueError("allocated without a box ID")
         for field in ("created_at", "updated_at"):
             datetime.fromisoformat(state[field])
-        if state["phase"] in ("cleanup_confirmed", "result_committed"):
+        if state["phase"] in CLEANUP_PROVEN:
             datetime.fromisoformat(state["cleanup_confirmed_at"])
         if state.get("result") is not None:
             self.validate_result(state, state["result"])
-        if state["phase"] == "result_committed" and state.get("result") is None:
+        if state["phase"] == Phase.RESULT_COMMITTED and state.get("result") is None:
             raise ValueError("committed allocation without a result")
 
     @staticmethod
@@ -324,7 +364,7 @@ class AllocationJournal:
             raise ValueError("result does not match allocation")
 
     def begin(self, provider, config, scenario, workload, block):
-        key = dict(zip(KEY_FIELDS, (block, workload, provider, scenario)))
+        key = dict(zip(KEY_FIELDS, (block, workload, provider, scenario), strict=True))
         if any(
             attempt_key(entry.state["attempt_key"]) == attempt_key(key) for entry in self.entries
         ):
@@ -346,7 +386,7 @@ class AllocationJournal:
             "name": name,
             "provider_scope": scope,
             "provider_identity": allocation_identity(provider, scope, name, scenario),
-            "phase": "create_pending",
+            "phase": Phase.CREATE_PENDING,
             "box_id": None,
             "created_at": timestamp(),
             "result": None,
@@ -357,7 +397,7 @@ class AllocationJournal:
         return entry
 
     def apply_cleanup_receipt(self, entry):
-        terminal = entry.state["phase"] in ("cleanup_confirmed", "result_committed")
+        terminal = entry.state["phase"] in CLEANUP_PROVEN
         if terminal and not entry.state.get("cleanup_receipt"):
             return
         receipt = cleanup_receipt(self.path.parent, row=entry.state.get("result"), entry=entry)
@@ -400,12 +440,11 @@ class AllocationJournal:
         blocked = []
         for entry in self.entries:
             self.apply_cleanup_receipt(entry)
-            if entry.state["phase"] in ("cleanup_confirmed", "result_committed"):
+            if entry.state["phase"] in CLEANUP_PROVEN:
                 continue
             result = entry.state.get("result")
-            saved_cleanup_warning = isinstance(result, dict) and result.get("cleanup") in (
-                "failed",
-                "creation_unconfirmed",
+            saved_cleanup_warning = (
+                isinstance(result, dict) and result.get("cleanup") in CLEANUP_WARNINGS
             )
             try:
                 if result is None and not entry.state.get("interrupted_at"):
@@ -430,8 +469,8 @@ class AllocationJournal:
             self.validate_result(entry.state, row)
             entry.save(result=row)
         write_attempt(stream, row)
-        if entry and entry.state["phase"] == "cleanup_confirmed":
-            entry.save(phase="result_committed", result_committed_at=timestamp())
+        if entry and entry.state["phase"] == Phase.CLEANUP_CONFIRMED:
+            entry.committed()
 
     def reconcile_results(self, rows, stream, write_attempt):
         by_id = {}
@@ -441,7 +480,7 @@ class AllocationJournal:
                 type(row.get("block")) is not int
                 or row.get("provider") not in PROVIDERS
                 or row.get("workload") not in WORKLOADS
-                or row.get("scenario", "standard") not in ("standard", "resume", "burst")
+                or row.get("scenario", Scenario.STANDARD) not in SCENARIOS
                 or not isinstance(row.get("cold"), dict)
                 or not isinstance(row["cold"].get("status"), str)
             ):
@@ -462,24 +501,24 @@ class AllocationJournal:
             if saved is not None:
                 if saved != state.get("result"):
                     raise entry.blocked("saved result differs from journal")
-                if state["phase"] == "result_committed":
+                if state["phase"] == Phase.RESULT_COMMITTED:
                     continue
                 self.apply_cleanup_receipt(entry)
-                if entry.state["phase"] != "cleanup_confirmed":
+                if entry.state["phase"] != Phase.CLEANUP_CONFIRMED:
                     raise entry.blocked("saved result does not prove terminal cleanup")
                 # Sync a complete row that survived a crash before the writer's fsync.
                 stream.flush()
                 os.fsync(stream.fileno())
                 sync_directory(self.path.parent)
-                entry.save(phase="result_committed", result_committed_at=timestamp())
+                entry.committed()
                 continue
-            if state["phase"] == "result_committed":
+            if state["phase"] == Phase.RESULT_COMMITTED:
                 raise entry.blocked("committed result is missing from attempts.jsonl")
             if attempt_key(state["attempt_key"]) in by_key:
                 raise entry.blocked("another result uses this scheduled key")
             if state.get("result") is None:
                 self.apply_cleanup_receipt(entry)
-                if entry.state["phase"] != "cleanup_confirmed":
+                if entry.state["phase"] != Phase.CLEANUP_CONFIRMED:
                     raise entry.blocked("interrupted allocation has no terminal cleanup evidence")
             row = state.get("result") or {
                 **state["attempt_key"],
@@ -493,7 +532,7 @@ class AllocationJournal:
                     "error": "Runner stopped before result persistence",
                 },
                 "warm": {"status": "not_run"},
-                "cleanup": "removed",
+                "cleanup": Cleanup.REMOVED,
             }
             if state.get("result") is None:
                 entry.save(interrupted_at=timestamp())
@@ -510,12 +549,12 @@ def record_cleanup(
     resolved_by,
     evidence,
     allocation_scope=None,
-    confirmed_outcome="terminal",
+    confirmed_outcome=Outcome.TERMINAL,
 ):
     """Both CLI selectors publish the same receipt before updating resource tracking."""
     if (attempt_id is None) == (allocation_id is None):
         raise ValueError("Select exactly one attempt or allocation")
-    if confirmed_outcome not in ("removed", "absent", "terminal"):
+    if confirmed_outcome not in OUTCOMES:
         raise ValueError("Cleanup requires a confirmed terminal outcome")
     if not all(isinstance(value, str) and value.strip() for value in (resolved_by, evidence)):
         raise ValueError("Supply the operator and terminal provider evidence")
@@ -614,7 +653,13 @@ def resolve_cleanup(out, attempt_id, *, resolved_by, allocation_scope, evidence,
 
 
 def reconcile_manual(
-    root, allocation_id, *, actor, evidence, allocation_scope=None, confirmed_outcome="terminal"
+    root,
+    allocation_id,
+    *,
+    actor,
+    evidence,
+    allocation_scope=None,
+    confirmed_outcome=Outcome.TERMINAL,
 ):
     return record_cleanup(
         root,

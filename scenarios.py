@@ -2,14 +2,12 @@
 
 import hashlib
 import json
-import os
 import random
 import socket
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime
-from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from allocation import (
@@ -21,16 +19,18 @@ from allocation import (
     experiment_lock,
     read_rows,
     require_cleanup_resolved,
-    sync_directory,
+    write_attempt,
 )
 from constants import ARTIFACT_KEY, BURST_DEADLINE, DEADLINE, SERIES_BLOCKS, WORKLOADS
+from domain import CLEANUP_PROVEN, PROVIDERS, SCENARIOS
 from lifecycle import NODE, run_mode
-from providers import PAYLOAD, PROVIDERS, ROOT, e2b_key
+from providers import PAYLOAD, ROOT, e2b_key
 
 SOURCE_FILES = (
     "benchpress.py",
     "allocation.py",
     "constants.py",
+    "domain.py",
     "lifecycle.py",
     "scenarios.py",
     "stats.py",
@@ -42,7 +42,7 @@ SOURCE_FILES = (
     "uv.lock",
 )
 
-MODES = ("standard", "resume", "burst")
+MODES = SCENARIOS
 
 
 def schedule(providers, seed, blocks=SERIES_BLOCKS, workloads=WORKLOADS):
@@ -55,13 +55,6 @@ def schedule(providers, seed, blocks=SERIES_BLOCKS, workloads=WORKLOADS):
             rng.shuffle(order)
             for provider in order:
                 yield block, workload, provider
-
-
-def write_attempt(stream, row):
-    stream.write(json.dumps(row, allow_nan=False) + "\n")
-    stream.flush()
-    os.fsync(stream.fileno())
-    sync_directory(Path(stream.name).parent)
 
 
 def fingerprint():
@@ -206,10 +199,7 @@ def run_burst(args, config):
                             flush=True,
                         )
                 require_cleanup_resolved(rows, args.out, journal)
-                if any(
-                    entry.state["phase"] not in ("cleanup_confirmed", "result_committed")
-                    for entry in journal.entries
-                ):
+                if any(entry.state["phase"] not in CLEANUP_PROVEN for entry in journal.entries):
                     raise RecoveryBlocked(
                         "Burst cleanup is unresolved; inspect the allocation journal before continuing"
                     )
@@ -269,3 +259,4 @@ def run_series(args, config):
                     raise RuntimeError(
                         f"Inspect {attempts_path} before continuing; setup or cleanup needs attention"
                     )
+    return None

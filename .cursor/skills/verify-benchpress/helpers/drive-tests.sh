@@ -11,7 +11,7 @@ mkdir -p "$PROOF"
 
 set +e
 uv run --locked --group dev python -m unittest \
-  test_benchpress test_providers test_allocation test_allocation_model test_cleanup -v \
+  test_benchpress test_providers test_allocation test_allocation_model test_cleanup test_architecture -v \
   >"$PROOF/unittest.stdout.txt" 2>"$PROOF/unittest.stderr.txt"
 unit_status=$?
 set -e

@@ -14,7 +14,7 @@ from constants import (
     RATIO_MIN_VERIFIED,
     SERIES_BLOCKS,
 )
-from providers import RESUME_SUPPORT
+from domain import RESUME_SUPPORT
 from stats import (
     bootstrap_median,
     censored_wall,
@@ -148,7 +148,7 @@ def build_breakdowns(groups, workloads, providers):
         if not phases:
             continue
 
-        def pairs(key, from_guest=False):
+        def pairs(key, from_guest=False, phases=phases):
             out = []
             for row in phases:
                 cold = row["cold"]
@@ -339,7 +339,7 @@ def build_ratios(groups, workloads, manifest, complete, scenario, deadline_ms):
     base_values, base_blocks = censored_wall(
         groups["tesser", PRIMARY_WORKLOAD], "cold", deadline_ms=deadline_ms
     )
-    base = dict(zip(base_blocks, base_values))
+    base = dict(zip(base_blocks, base_values, strict=True))
     base_ok = sum(r["cold"].get("status") == "ok" for r in groups["tesser", PRIMARY_WORKLOAD])
     for provider in manifest["providers"]:
         if provider == "tesser":
@@ -347,7 +347,7 @@ def build_ratios(groups, workloads, manifest, complete, scenario, deadline_ms):
         other_values, other_blocks = censored_wall(
             groups[provider, PRIMARY_WORKLOAD], "cold", deadline_ms=deadline_ms
         )
-        other = dict(zip(other_blocks, other_values))
+        other = dict(zip(other_blocks, other_values, strict=True))
         other_ok = sum(r["cold"].get("status") == "ok" for r in groups[provider, PRIMARY_WORKLOAD])
         paired = {block: (other[block], base[block]) for block in base.keys() & other.keys()}
         if not ratio_ready(other_ok, base_ok, len(paired)):
@@ -361,7 +361,7 @@ def build_ratios(groups, workloads, manifest, complete, scenario, deadline_ms):
                 }
             )
             continue
-        left, right = zip(*paired.values())
+        left, right = zip(*paired.values(), strict=True)
         right_mid = statistics.median(right)
         if right_mid == 0:
             ratio_skips.append(

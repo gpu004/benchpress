@@ -16,13 +16,14 @@ from constants import RATIO_MIN_VERIFIED as RATIO_MIN_VERIFIED
 from constants import SERIES_BLOCKS as SERIES_BLOCKS
 from constants import WARM_RUNS as WARM_RUNS
 from constants import WORKLOADS
+from domain import LEGACY_OUTCOMES, PROVIDERS, Cleanup, Outcome
 from lifecycle import NODE as NODE
 from lifecycle import PING as PING
 from lifecycle import Session as Session
 from lifecycle import error_text, run_mode
 from lifecycle import verify as verify
 from providers import PAYLOAD as PAYLOAD
-from providers import PROVIDERS, ROOT, VARIANTS, prepare
+from providers import ROOT, VARIANTS, prepare
 from providers import Sandbox as Sandbox
 from report import report
 from scenarios import MODES, fingerprint, run_series
@@ -103,7 +104,7 @@ def main():
     resolve.add_argument(
         "--evidence", required=True, help="Evidence of ownership and terminal state"
     )
-    resolve.add_argument("--confirmed-outcome", choices=("removed", "absent"), required=True)
+    resolve.add_argument("--confirmed-outcome", choices=sorted(LEGACY_OUTCOMES), required=True)
     reconcile = sub.add_parser(
         "reconcile", help="Record evidence that an allocation and its create are terminal"
     )
@@ -114,7 +115,9 @@ def main():
     reconcile.add_argument("--evidence", required=True)
     reconcile.add_argument("--allocation-scope", help="Verified provider account and allocation")
     reconcile.add_argument(
-        "--confirmed-outcome", choices=("removed", "absent", "terminal"), default="terminal"
+        "--confirmed-outcome",
+        choices=tuple(member.value for member in Outcome),
+        default=Outcome.TERMINAL.value,
     )
     args = parser.parse_args()
     try:
@@ -158,7 +161,7 @@ def main():
             print(json.dumps(row, indent=2))
             return int(
                 row["cold"]["status"] != "ok"
-                or row.get("cleanup") not in ("removed", "existing_box_kept")
+                or row.get("cleanup") not in (Cleanup.REMOVED, Cleanup.EXISTING_BOX_KEPT)
             )
         elif args.action == "prepare":
             started = time.monotonic()

@@ -9,3 +9,4 @@ __pycache__/
 /benchpress.local.toml
 /payload/.benchpress-variant
 /node_modules/
+/.tools/

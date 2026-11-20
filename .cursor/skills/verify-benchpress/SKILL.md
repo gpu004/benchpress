@@ -64,7 +64,7 @@ cp fixtures/pilot/attempts.jsonl fixtures/pilot/experiment.json \
 uv run --locked python benchpress.py report \
   "$BENCHPRESS_VERIFY_SCRATCH/report-fixture"
 uv run --locked --group dev python -m unittest \
-  test_benchpress test_providers test_allocation test_allocation_model test_cleanup -v
+  test_benchpress test_providers test_allocation test_allocation_model test_cleanup test_architecture -v
 uv run --locked --group dev python test_properties.py
 ```
 

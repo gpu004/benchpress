@@ -29,7 +29,22 @@ target-version = "py315"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E4", "E7", "E9", "F", "I"]
+# B905 (zip strict) matters here: paired samples must never truncate silently.
+select = ["E4", "E7", "E9", "F", "I", "B", "C4", "PIE", "PLE", "RET", "UP", "TID"]
+ignore = ["UP031"]
+
+[tool.ruff.lint.per-file-ignores]
+# Durability primitives live in allocation.py; provider SDKs live in providers.py.
+"allocation.py" = ["TID251"]
+"providers.py" = ["TID251"]
+"test_*.py" = ["TID251", "B023"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"modal".msg = "Provider SDKs are imported only in providers.py"
+"e2b".msg = "Provider SDKs are imported only in providers.py"
+"os.fsync".msg = "Durable writes go through allocation.durable_json / write_attempt"
+"os.replace".msg = "Durable writes go through allocation.durable_json"
+"fcntl".msg = "Take the experiment lock with allocation.experiment_lock"
 
 [tool.ty]
 baseline = "ty-baseline.json"

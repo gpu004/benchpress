@@ -8,17 +8,13 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from domain import PROVIDERS as PROVIDERS
+from domain import RESUME_SUPPORT, Cleanup, Phase
+
 ROOT = Path(__file__).resolve().parent
 PAYLOAD = ROOT / "payload"
-PROVIDERS = ("tesser", "modal", "e2b", "namespace")
 VARIANTS = ("default", "large")
 TTL = 360
-RESUME_SUPPORT = {
-    "tesser": "sleep_wake",
-    "modal": "experimental_pause_resume",
-    "e2b": "pause_connect",
-    "namespace": None,
-}
 
 
 def command(argv, *, timeout=30, cwd=ROOT, capture=True, env=None):
@@ -265,29 +261,29 @@ class Sandbox:
 
     def close(self):
         if self.existing:
-            return "existing_box_kept"
+            return Cleanup.EXISTING_BOX_KEPT
         if self.provider == "tesser":
             if not self.id:
                 # A box listed after a failed launch may belong to another worker.
-                return "creation_unconfirmed"
+                return Cleanup.CREATION_UNCONFIRMED
             command([self.binary, "rm", self.id])
         elif self.provider == "namespace":
             try:
                 command([self.binary, "expire", self.name, "--force"])
             except RuntimeError as error:
                 if "code = NotFound" in str(error):
-                    return "creation_unconfirmed"
+                    return Cleanup.CREATION_UNCONFIRMED
                 raise
             self.id = self.name
         elif self.provider == "modal":
             if not self.handle:
                 if self.resume:
                     # The SDK cannot look up persistent sandboxes after an unconfirmed create.
-                    return "creation_unconfirmed"
+                    return Cleanup.CREATION_UNCONFIRMED
                 try:
                     self.handle = self.modal.Sandbox.from_name(self.settings["app"], self.name)
                 except self.modal.exception.NotFoundError:
-                    return "creation_unconfirmed"
+                    return Cleanup.CREATION_UNCONFIRMED
                 if self.handle.get_tags() != {"benchpress_allocation": self.name}:
                     raise RuntimeError("Modal allocation ownership tags do not match")
                 self.id = self.handle.object_id
@@ -304,16 +300,16 @@ class Sandbox:
                     api_key=self.e2b_api_key,
                 ).next_items()
                 if len(matches) != 1:
-                    return "creation_unconfirmed"
+                    return Cleanup.CREATION_UNCONFIRMED
                 self.id = matches[0].sandbox_id
             self._remember_cleanup_id()
             self.e2b.Sandbox.kill(self.id, request_timeout=15, api_key=self.e2b_api_key)
-        return "removed"
+        return Cleanup.REMOVED
 
     def _remember_cleanup_id(self):
         # A lost create response can reveal its ID only during cleanup lookup.
         # Persist it before deletion so a second interruption can use that exact ID.
-        if self.allocation and self.id and self.allocation.state["phase"] == "create_pending":
+        if self.allocation and self.id and self.allocation.state["phase"] == Phase.CREATE_PENDING:
             self.allocation.allocated(self.id)
 
 

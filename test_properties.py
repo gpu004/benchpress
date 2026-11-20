@@ -118,7 +118,7 @@ def test_spread_and_per_day_medians(tc):
     day_medians = per_day_medians(values, blocks)
     assert set(day_medians) == {block // 10 for block in blocks}
     for day, median in day_medians.items():
-        group = [value for block, value in zip(blocks, values) if block // 10 == day]
+        group = [value for block, value in zip(blocks, values, strict=True) if block // 10 == day]
         assert median == statistics.median(group)
 
 
@@ -267,7 +267,7 @@ def test_censored_wall_counts_failures_as_deadline(tc):
     values, blocks = censored_wall(group, phase)
     assert len(values) == len(group) == len(blocks)
     assert blocks == [row["block"] for row in group]
-    for value, row in zip(values, group):
+    for value, row in zip(values, group, strict=True):
         if phase == "cold":
             if row["cold"]["status"] == "ok":
                 assert value == row["cold"]["wall_ms"]

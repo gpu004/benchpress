@@ -1,7 +1,9 @@
 """Shared harness constants (no I/O, signals, or executors)."""
 
-WORKLOADS = ("one", "ten", "token", "cores", "disk", "net", "install")
-PRIMARY_WORKLOAD = "one"
+from domain import WORKLOADS as WORKLOADS
+from domain import Workload
+
+PRIMARY_WORKLOAD = Workload.ONE.value
 LEGACY_WORKLOADS = ("one", "ten", "token")
 SERIES_BLOCKS = 30
 RATIO_MIN_VERIFIED = SERIES_BLOCKS - 1

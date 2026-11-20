@@ -162,11 +162,12 @@ def worker(root, fault, lookup, mode, provider):
     save = Allocation.save
 
     def save_state(entry, **changes):
-        stop("before_result_committed") if changes.get("phase") == "result_committed" else None
+        phase = changes.get("_phase")
+        stop("before_result_committed") if phase == "result_committed" else None
         save(entry, **changes)
-        if changes.get("phase") == "allocated":
+        if phase == "allocated":
             stop("allocated")
-        if changes.get("phase") == "cleanup_confirmed":
+        if phase == "cleanup_confirmed":
             stop("cleanup_confirmed")
 
     write_attempt = scenarios.write_attempt

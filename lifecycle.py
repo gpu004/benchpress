@@ -10,10 +10,11 @@ import subprocess
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from constants import BURST_DEADLINE, DEADLINE, DEADLINE_MS, EXEC_PROBE_RUNS, WARM_RUNS
-from providers import RESUME_SUPPORT, ROOT, Sandbox
+from domain import RESUME_SUPPORT, Cleanup, Phase
+from providers import ROOT, Sandbox
 
 NODE = (ROOT / ".node-version").read_text().strip()
 PING = 'printf "BENCHPRESS_PING %s\\n" "$1"'
@@ -30,7 +31,7 @@ E2B_TOKEN_RE = re.compile(r"(?:sk_)?e2b_[A-Za-z0-9_-]{8,}")
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def error_text(error):
@@ -132,7 +133,7 @@ def apply_cost(row, config, *, cold_started, billable_ended):
     row["lifecycle_seconds"] = time.monotonic() - cold_started
     row["billable_seconds"] = max(0.0, billable_ended - cold_started)
     row["overhead_seconds"] = max(0.0, row["lifecycle_seconds"] - row["billable_seconds"])
-    if "usd_per_hour" in config and row.get("cleanup") == "removed":
+    if "usd_per_hour" in config and row.get("cleanup") == Cleanup.REMOVED:
         rate = config["usd_per_hour"]
         row["estimated_usd"] = row["billable_seconds"] / 3600 * rate
         row["estimated_usd_full_lifecycle"] = row["lifecycle_seconds"] / 3600 * rate
@@ -342,13 +343,17 @@ class Session:
             row["placement_error"] = error_text(error)
 
     def close_with_cost(self, row):
-        if self.allocation and self.box.id and self.allocation.state["phase"] == "create_pending":
+        if (
+            self.allocation
+            and self.box.id
+            and self.allocation.state["phase"] == Phase.CREATE_PENDING
+        ):
             self.allocation.allocated(self.box.id)
         try:
             with self._guard(35):
                 row["cleanup"] = self.box.close()
         except Exception as error:
-            row.update(cleanup="failed", cleanup_error=error_text(error))
+            row.update(cleanup=Cleanup.FAILED, cleanup_error=error_text(error))
         row["box_id"] = self.box.id
         if self.allocation and self.box.id and self.allocation.state["box_id"] is None:
             self.allocation.allocated(self.box.id)
@@ -357,7 +362,7 @@ class Session:
         )
         if self.allocation:
             row["journal_seconds_during_cold"] = self.journal_seconds
-            if row["cleanup"] == "removed":
+            if row["cleanup"] == Cleanup.REMOVED:
                 self.allocation.cleaned()
 
     def _cold_ok(self, row):
@@ -446,7 +451,7 @@ class Session:
                 "cold": {"status": "unsupported"},
                 "warm": {"status": "not_run"},
                 "resume": {"status": "unsupported"},
-                "cleanup": "not_run",
+                "cleanup": Cleanup.NOT_RUN,
             }
         token = uuid.uuid4().hex
         suffix = token[:16] if start_wall_before_connect else token[:20]
@@ -492,7 +497,7 @@ class Session:
             cold = {"status": setup_status, "error": error_text(error)}
             if start_wall_before_connect:
                 cold["wall_ms"] = (ended - wall_started) * 1000
-                row["cleanup"] = "not_run"
+                row["cleanup"] = Cleanup.NOT_RUN
                 apply_cost(row, config, cold_started=wall_started, billable_ended=ended)
             row["cold"] = cold
             if allocation:

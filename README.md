@@ -60,13 +60,11 @@ Runtime-derived cost estimates use the configured list rates, not invoices. Repo
 Use uv 0.13.7 and install the pinned SDKs with `uv sync --locked --python 3.15.2`. Install and sign in to the [Tesser CLI](https://tesser.sh/docs/quickstart), [Modal](https://modal.com/docs/guide/sandboxes), and the [Namespace Devbox CLI](https://namespace.so/blog/devbox-test-with-skills). For E2B, use `e2b auth login` or supply `E2B_API_KEY` in the runner process environment. Do not put credentials in the provider TOML or commit them.
 
 ```sh
-uv run --locked ruff format .
-uv run --locked ruff check .
-uv run --locked ty check
 npm ci
-npm run lint
-npm run check
+scripts/check.sh
 ```
+
+`scripts/check.sh` is the same gate CI runs: ruff (including layering bans), ty, oxlint, the architecture rules in `test_architecture.py`, the unit, regression, and property suites, and the TLA+ models when `java` and `TLA2TOOLS` are available. [`docs/enforcement.md`](docs/enforcement.md) lists each invariant and the check that holds it.
 
 ```sh
 uv run --locked python benchpress.py smoke tesser
