@@ -235,3 +235,7 @@ includes late create acceptance and torn result writes, and detects the original
 missing-journal restart bug when its safety gate is removed. The issue's original
 TLA+ source was not included in this repository. This model checks local ordering,
 not cloud contracts or arbitrary concurrent executions.
+
+## How it was built
+
+The owner built this project using [Droid](https://factory.ai), Factory's coding agent. Commit history, `AGENTS.md`, and the docs do not record which edits or commands came from the agent.
