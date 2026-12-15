@@ -7,6 +7,8 @@ dependencies = ["e2b==2.63.0", "modal==1.6.3"]
 [tool.uv]
 package = false
 required-version = "==0.13.7"
+# uv.lock records this setting. Left to a personal uv.toml, CI sees a stale lock and fails.
+exclude-newer = "3 days"
 exclude-newer-package = { "markdown-it-py" = false, pyqwest = false, hegeltest = false }
 constraint-dependencies = ["markdown-it-py==4.3.0", "protobuf-py-ext==0.7.0"]
 # E2B 2.63.0 declares upper bounds below these versions.

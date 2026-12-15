@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import patch
 from xml.etree import ElementTree
@@ -75,6 +76,8 @@ class WorkloadTests(unittest.TestCase):
     def test_payload_validates_and_rejects_a_bad_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
             has_npm = stage_payload(tmp)
+            # run.mjs names shared temp paths after the token, so parallel runs need their own.
+            token = uuid.uuid4().hex
             node = subprocess.check_output(
                 ["node", "-p", "process.versions.node"], text=True
             ).strip()
@@ -83,16 +86,16 @@ class WorkloadTests(unittest.TestCase):
                     if workload == "install" and not has_npm:
                         continue
                     output = subprocess.check_output(
-                        ["node", "run.mjs", workload, "nonce"], cwd=tmp, text=True
+                        ["node", "run.mjs", workload, token], cwd=tmp, text=True
                     )
-                    result = benchpress.verify(output, workload, "nonce")
+                    result = benchpress.verify(output, workload, token)
                     with self.assertRaisesRegex(ValueError, "token"):
                         benchpress.verify(output, workload, "wrong-nonce")
                     if workload != "token":
                         result["checksum"] = "0" * 64
                         with self.assertRaisesRegex(ValueError, "checksum"):
                             benchpress.verify(
-                                "BENCHPRESS_RESULT " + json.dumps(result), workload, "nonce"
+                                "BENCHPRESS_RESULT " + json.dumps(result), workload, token
                             )
 
     def test_timeout_removes_fresh_box_and_skips_warm(self):

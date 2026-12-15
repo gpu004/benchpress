@@ -1,0 +1,19 @@
+#!/bin/sh
+# Gate the tip of each pushed ref, as CI does, in a clean export of that commit rather than
+# the working tree, so uncommitted or untracked files can't change the outcome.
+set -eu
+# Git exports GIT_DIR and friends to hooks; they would redirect the tests' own git commands.
+unset $(git rev-parse --local-env-vars)
+
+while read -r _ commit _ _; do
+  case $commit in *[!0]*) ;; *) continue ;; esac # all zeros: deleting a ref
+  (
+    clean=$(mktemp -d)
+    trap 'rm -rf "$clean"' EXIT
+    trap 'exit 1' HUP INT TERM # dash skips the EXIT trap when a signal kills it
+    git archive "$commit" | tar -x -C "$clean"
+    cd "$clean"
+    npm ci --prefer-offline --no-audit --no-fund
+    scripts/check.sh
+  ) </dev/null
+done

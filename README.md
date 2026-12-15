@@ -64,7 +64,7 @@ npm ci
 scripts/check.sh
 ```
 
-`scripts/check.sh` is the same gate CI runs: ruff (including layering bans), ty, oxlint, the architecture rules in `test_architecture.py`, the unit, regression, and property suites, and the TLA+ models when `java` and `TLA2TOOLS` are available. [`docs/enforcement.md`](docs/enforcement.md) lists each invariant and the check that holds it.
+`scripts/check.sh` is the same gate CI runs: the lockfile, ruff (including layering bans), ty, oxlint, the architecture rules in `test_architecture.py`, the unit, regression, and property suites, and the TLA+ models when `java` and `TLA2TOOLS` are available. [`docs/enforcement.md`](docs/enforcement.md) lists each invariant and the check that holds it.
 
 ```sh
 uv run --locked python benchpress.py smoke tesser

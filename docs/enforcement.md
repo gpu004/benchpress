@@ -48,6 +48,14 @@ check stops existing, so this table cannot claim an enforcement that was deleted
 | Provider SDKs (`modal`, `e2b`) are imported only in `providers.py` | 2 | ruff `TID251` banned-api |
 | Payload JavaScript type-checks | 2 | `npm run check` (oxlint type-check) |
 
+## The gate
+
+| Rule | Layer | Held by |
+|---|---|---|
+| `uv.lock` is current without anyone's personal uv settings | 2 | first step of `scripts/check.sh` |
+| The tip of each pushed ref passes the gate first (`--no-verify` skips this; CI does not) | 2 | `.githooks/pre-push`, activated by `scripts/check.sh` unless `core.hooksPath` is already set; `test_architecture.py::test_hook_and_ci_run_the_gate` |
+| CI never skips the TLA+ models | 2 | `scripts/check.sh` fails when `CI` is set without `java` or `TLA2TOOLS` |
+
 ## Still prose (layer 4), and why
 
 | Rule | Why code cannot hold it |

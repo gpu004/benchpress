@@ -5,6 +5,7 @@ ruff/ty config) instead of AGENTS.md. See docs/enforcement.md.
 """
 
 import ast
+import os
 import re
 import tempfile
 import unittest
@@ -105,6 +106,13 @@ class Architecture(unittest.TestCase):
         for filename, name in sorted(cited):
             source = (ROOT / filename).read_text()
             self.assertRegex(source, rf"\b(def|class) {name}\b", f"{filename}::{name}")
+
+    def test_hook_and_ci_run_the_gate(self):
+        """Git skips a hook that is not executable."""
+        hook = ROOT / ".githooks/pre-push"
+        self.assertTrue(os.access(hook, os.X_OK), "chmod +x .githooks/pre-push")
+        for path in (hook, ROOT / ".github/workflows/ci.yml"):
+            self.assertRegex(path.read_text(), r"(?m)^\s*(- run: )?scripts/check\.sh$")
 
 
 class PhaseMachine(unittest.TestCase):

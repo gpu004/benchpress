@@ -2,7 +2,8 @@
 
 Commit and push straight to `main`. Don't create branches.
 
-Before every commit, run `scripts/check.sh`. It runs exactly what CI runs.
+Before every commit, run `scripts/check.sh`, the gate CI runs. Without Java it skips the
+TLA+ models; CI never does. It also activates a pre-push hook that gates what you push.
 `scripts/check.sh --fast` runs the static checks and architecture rules in a few seconds.
 
 ## Fixing a mistake
