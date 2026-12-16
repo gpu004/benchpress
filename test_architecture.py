@@ -44,6 +44,9 @@ def module(path):
 
 PYTHON_FILES = sorted(python_files())
 SOURCES = [path for path in PYTHON_FILES if not path.name.startswith("test_")]
+# Development tooling that stands in for a provider. Nothing that measures or reports may name
+# it, so it is not fingerprinted.
+FAKE_PACKAGE = "fakecloud"
 LOCAL_MODULES = {module(path) for path in PYTHON_FILES}
 # Values that only ever name a phase or a cleanup outcome, never anything else.
 RESERVED_LITERALS = {member.value for member in Phase} | {
@@ -69,8 +72,16 @@ class Architecture(unittest.TestCase):
         """A measurement file outside scenarios.SOURCE_FILES could change mid-series and
         mix two harness versions. Report-only files belong in report.SOURCE_FILES."""
         listed = {*scenarios.SOURCE_FILES, *report.SOURCE_FILES}
-        missing = sorted(set(map(relative, SOURCES)) - listed)
+        shipped = {relative(path) for path in SOURCES if module(path) != FAKE_PACKAGE}
+        missing = sorted(shipped - listed)
         self.assertEqual(missing, [], "add these to scenarios or report SOURCE_FILES")
+
+    def test_measurement_and_report_code_cannot_reach_the_fake(self):
+        """No import, flag, or variable may swap a real provider for the fake. The check is on
+        the text, so importlib, runpy, and subprocess do not get around it."""
+        self.assertIn(FAKE_PACKAGE, LOCAL_MODULES)
+        for name in {*scenarios.SOURCE_FILES, *report.SOURCE_FILES}:
+            self.assertNotIn(FAKE_PACKAGE, (ROOT / name).read_text(), name)
 
     def test_fingerprint_covers_every_payload_file(self):
         """A payload file outside PAYLOAD_FILES is neither shipped nor fingerprinted."""
@@ -85,14 +96,17 @@ class Architecture(unittest.TestCase):
 
     def test_fingerprints_follow_imports(self):
         """Each fingerprint covers what its files import, so measurement cannot come to
-        depend on report-only code. benchpress.py imports both sides to dispatch them."""
+        depend on report-only code. benchpress.py imports both sides to dispatch them, and
+        nothing else."""
+        both = {*scenarios.SOURCE_FILES, *report.SOURCE_FILES}
         for files in (scenarios.SOURCE_FILES, report.SOURCE_FILES):
             for name in files:
-                if not name.endswith(".py") or name == "benchpress.py":
+                if not name.endswith(".py"):
                     continue
                 imported = set(imported_modules(ROOT / name))
                 needed = {relative(path) for path in PYTHON_FILES if module(path) in imported}
-                self.assertLessEqual(needed, set(files), f"{name} imports an unlisted file")
+                listed = both if name == "benchpress.py" else set(files)
+                self.assertLessEqual(needed, listed, f"{name} imports an unlisted file")
 
     def test_cli_reaches_report_code_only_to_report(self):
         """benchpress.py is measurement source, yet it imports report-only code."""

@@ -27,15 +27,21 @@ check stops existing, so this table cannot claim an enforcement that was deleted
 | A saved cleanup warning blocks restarts until an exact receipt exists | 3 | TLA+ `models/cleanup-restart` via `models/check.sh` (the unguarded config must fail); `test_cleanup.py::test_saved_warnings_block_repeated_child_process_restarts` |
 | A result row and its directory entry are synced before the attempt counts as saved | 3 | `test_allocation.py::test_result_row_is_synced_with_its_directory_before_return` |
 | A cleanup result the harness doesn't expect counts as failed and blocks later launches | 3 | `test_cleanup.py::test_unexpected_cleanup_result_blocks_later_launches`, `test_providers.py::test_smoke_keeps_an_existing_box_but_trusts_no_unknown_cleanup_result` |
+| An allocation the provider lookup cannot settle does not stop recovery from cleaning up the others | 3 | `test_allocation.py::test_one_blocked_allocation_does_not_stop_recovery_of_the_others` |
 | Cleanup is claimed only for a box this attempt provably created | 3 | `test_providers.py::OwnershipTests` |
 | Receipts bind to one exact allocation; mismatches cannot authorize cleanup | 3 | `test_allocation.py::test_shared_receipt_identity_mismatch_cannot_authorize_cleanup`, `test_cleanup.py::test_resolution_is_exact_and_uncertain_outcomes_stay_blocked` |
+| An agent can drive `run` through a crash and its recovery without a cloud, and a fault that never fires fails the drive | 3 | `test_fakecloud.py::test_driver_passes_each_mode_and_fails_when_a_fault_never_fires` |
+| Every check the offline driver makes fails on some tampered state | 3 | `test_fakecloud.py::test_driver_rejects_tampered_state` |
 | Malformed journal or results block before any provider call | 3 | `test_allocation.py::test_malformed_state_blocks_before_any_provider_call` |
 
 ## Measurement honesty
 
 | Rule | Layer | Held by |
 |---|---|---|
-| Every Python source and payload file is fingerprinted | 2 | `test_architecture.py::test_fingerprint_covers_every_source_module`, `test_architecture.py::test_fingerprint_covers_every_payload_file` |
+| Every Python source and payload file is fingerprinted, except the fake provider in `fakecloud/` | 2 | `test_architecture.py::test_fingerprint_covers_every_source_module`, `test_architecture.py::test_fingerprint_covers_every_payload_file` |
+| Measurement and report code cannot name the fake provider | 2 | `test_architecture.py::test_measurement_and_report_code_cannot_reach_the_fake` |
+| Fake runs stay out of the repository (evidence goes only to the skill's `artifacts/`), `results/`, and any directory they did not create | 3 | `test_fakecloud.py::test_fake_runs_refuse_results_and_directories_they_did_not_create`, `test_fakecloud.py::test_evidence_in_the_repository_goes_only_to_artifacts`, `test_fakecloud.py::test_driver_refuses_unsafe_scratch_and_evidence_before_it_starts` |
+| A report on a fake run says so in every table, CSV row, and plot | 3 | `report.model.FAKE`; `test_fakecloud.py::test_driver_rejects_tampered_state` |
 | Measurement code never depends on report-only code | 2 | `test_architecture.py::test_fingerprints_follow_imports`, `test_architecture.py::test_cli_reaches_report_code_only_to_report` |
 | Only measurement source changes the experiment fingerprint; a stray file or report edit does not | 3 | `test_benchpress.py::test_only_measurement_source_changes_the_fingerprint` |
 | Images contain only the fingerprinted payload files (Modal, E2B, Namespace) | 3 | `test_providers.py::test_every_image_ships_exactly_the_payload_files` |

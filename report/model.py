@@ -29,6 +29,8 @@ from stats import (
 )
 
 REPORT_PHASES = ("cold", "warm-first", "warm-median")
+# A source fingerprint starting with this marks a run against an offline fake provider.
+FAKE = "FAKE-"
 
 
 def read_rows(path):
@@ -303,7 +305,7 @@ def build_resume_rows(rows, providers):
     resume_rows = []
     for provider in providers:
         group = [row for row in rows if row["provider"] == provider]
-        if RESUME_SUPPORT.get(provider) is None:
+        if RESUME_SUPPORT.get(provider.removeprefix(FAKE)) is None:
             resume_rows.append({"provider": provider, "supported": False})
             continue
         wakes = [
@@ -432,6 +434,11 @@ def build_plot_specs(summary_rows, workloads, providers):
 def build_report(path):
     manifest = json.loads((path / "experiment.json").read_text())
     rows = read_rows(path / "attempts.jsonl")
+    fake = manifest["source_sha256"].startswith(FAKE)
+    if fake:
+        # Relabel every table, CSV row, and plot, so no excerpt reads as a real provider.
+        manifest["providers"] = [FAKE + name for name in manifest["providers"]]
+        rows = [{**row, "provider": FAKE + row["provider"]} for row in rows]
     workloads = tuple(manifest.get("workloads") or LEGACY_WORKLOADS)
     scenario = manifest.get("scenario", "standard")
     deadline = manifest.get("deadline_seconds", BURST_DEADLINE if scenario == "burst" else DEADLINE)
@@ -468,6 +475,7 @@ def build_report(path):
     return {
         "path": path,
         "manifest": manifest,
+        "fake": fake,
         "rows": rows,
         "workloads": workloads,
         "scenario": scenario,

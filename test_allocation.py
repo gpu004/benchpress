@@ -23,171 +23,20 @@ import allocation
 import lifecycle
 import scenarios
 from allocation import Allocation, AllocationJournal, RecoveryBlocked, durable_json
+from fakecloud import PEER, FakeCloud
 
 ROOT = Path(__file__).resolve().parent
 
 
-def event(root, **record):
-    fd = os.open(root / "cloud.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
-        os.write(fd, (json.dumps(record) + "\n").encode())
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def records(root):
-    path = root / "cloud.jsonl"
-    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return FakeCloud(root).events()
 
 
 def remote(root):
-    return [json.loads(path.read_text()) for path in (root / "remote").glob("*.json")]
-
-
-def kill():
-    os.kill(os.getpid(), signal.SIGKILL)
+    return list(FakeCloud(root).boxes().values())
 
 
 def worker(root, fault, lookup, mode, provider):
-    def stop(point):
-        if fault == point:
-            kill()
-
-    class Handle:
-        def __init__(self, path):
-            self.path = path
-            self.object_id = json.loads(path.read_text())["id"]
-
-        def get_tags(self):
-            if lookup == "wrong-owner":
-                return {"benchpress_allocation": "another-worker"}
-            return json.loads(self.path.read_text())["tags"]
-
-        def terminate(self, wait=True):
-            box = json.loads(self.path.read_text())
-            stop("recovery_before_delete")
-            box["live"] = False
-            durable_json(self.path, box)
-            event(root, op="delete", id=box["id"])
-            stop("recovery_after_delete")
-
-    def from_name(app, name, **kwargs):
-        event(root, op="lookup", name=name)
-        if lookup == "error":
-            raise OSError("fake provider unavailable")
-        path = root / "remote" / (name + ".json")
-        if lookup == "empty" or not path.exists():
-            raise modal.exception.NotFoundError("fake lookup not yet visible")
-        return Handle(path)
-
-    def from_id(box_id):
-        if lookup == "error":
-            raise OSError("fake provider unavailable")
-        matches = [
-            path
-            for path in (root / "remote").glob("*.json")
-            if json.loads(path.read_text())["id"] == box_id
-        ]
-        if len(matches) != 1:
-            raise modal.exception.NotFoundError("fake ID not found")
-        return Handle(matches[0])
-
-    class FakeBox:
-        version = "local-fake"
-
-        def __init__(self, provider, config, name, **kwargs):
-            self.id = None
-            self.name = name
-            self.path = root / "remote" / (name + ".json")
-            stop("setup")
-            if fault == "setup_error":
-                raise RuntimeError("fake adapter setup failed")
-
-        def launch(self, timeout):
-            stop("before_dispatch")
-            previous = [
-                item["id"] for item in remote(root) if item["live"] and item["id"] != "peer"
-            ]
-            box_id = "box-" + self.name
-            durable_json(
-                self.path,
-                {"id": box_id, "live": True, "tags": {"benchpress_allocation": self.name}},
-            )
-            event(root, op="create", id=box_id, name=self.name, previous_live=previous)
-            stop("create_response_gap")
-            if fault == "unconfirmed":
-                raise TimeoutError("fake lost response")
-            self.id = box_id
-
-        def payload(self, script, *values):
-            return [script, *values]
-
-        def exec(self, argv, timeout):
-            if argv[0] == "machine.mjs":
-                return "BENCHPRESS_MACHINE {}"
-            if lifecycle.PING in argv:
-                stop("readiness")
-                return f"BENCHPRESS_PING {argv[-1]}"
-            stop("workload")
-            workload, token = argv[-2:]
-            result = {"workload": workload, "token": token, "node": lifecycle.NODE}
-            if workload == "one":
-                result.update(
-                    bytes=32 * 1024**2,
-                    records=524288,
-                    checksum=lifecycle.CHECKSUMS["one"],
-                    read_ms=1,
-                    compute_ms=1,
-                )
-            return "BENCHPRESS_RESULT " + json.dumps(result)
-
-        def placement(self):
-            return {}
-
-        def close(self):
-            stop("cleanup_before_delete")
-            if fault == "cleanup_failed":
-                raise OSError("fake delete failed")
-            if fault == "unconfirmed":
-                return "creation_unconfirmed"
-            if self.path.exists():
-                box = json.loads(self.path.read_text())
-                box["live"] = False
-                durable_json(self.path, box)
-                event(root, op="delete", id=box["id"])
-            stop("cleanup_after_delete")
-            return "removed"
-
-    save = Allocation.save
-
-    def save_state(entry, **changes):
-        phase = changes.get("_phase")
-        stop("before_result_committed") if phase == "result_committed" else None
-        save(entry, **changes)
-        if phase == "allocated":
-            stop("allocated")
-        if phase == "cleanup_confirmed":
-            stop("cleanup_confirmed")
-
-    write_attempt = scenarios.write_attempt
-
-    def write_row(stream, row):
-        text = json.dumps(row) + "\n"
-        if fault == "result_partial":
-            stream.write(text[: len(text) // 2])
-            stream.flush()
-            os.fsync(stream.fileno())
-            kill()
-        if fault in ("result_write", "result_flush", "result_before_fsync"):
-            stream.write(text)
-            stop("result_write")
-            stream.flush()
-            stop("result_flush")
-            stop("result_before_fsync")
-        write_attempt(stream, row)
-        stop("result_fsync")
-
     options = SimpleNamespace(
         out=root / "experiment",
         pilot=True,
@@ -209,14 +58,7 @@ def worker(root, fault, lookup, mode, provider):
         }
     }
     try:
-        with (
-            patch.object(lifecycle, "Sandbox", FakeBox),
-            patch.object(modal.Sandbox, "from_name", side_effect=from_name),
-            patch.object(modal.Sandbox, "from_id", side_effect=from_id),
-            patch.object(Allocation, "save", save_state),
-            patch.object(scenarios, "write_attempt", write_row),
-            patch.object(scenarios, "fingerprint", return_value="fake-provider-test"),
-        ):
+        with FakeCloud(root, fault, lookup=lookup).installed():
             scenarios.run_series(options, config)
     except (ValueError, RuntimeError, OSError) as error:
         print(error, file=sys.stderr)
@@ -225,15 +67,14 @@ def worker(root, fault, lookup, mode, provider):
 
 
 class CrashTests(unittest.TestCase):
-    def invoke(self, root, fault="none", lookup="normal", mode="standard", provider="modal"):
+    def invoke(self, root, fault=None, lookup="normal", mode="standard", provider="modal"):
         return subprocess.run(
             [
                 sys.executable,
                 str(Path(__file__).resolve()),
                 "--worker",
                 str(root),
-                "--fault",
-                fault,
+                *(["--fault", fault] if fault else []),
                 "--lookup",
                 lookup,
                 "--mode",
@@ -248,14 +89,9 @@ class CrashTests(unittest.TestCase):
         )
 
     def root(self, tmp):
-        root = Path(tmp)
-        (root / "remote").mkdir()
         # Recovery must never delete a peer allocation, even when its own lookup fails.
-        durable_json(
-            root / "remote/peer.json",
-            {"id": "peer", "live": True, "tags": {"benchpress_allocation": "peer"}},
-        )
-        return root
+        self.peer = FakeCloud(Path(tmp)).boxes()[PEER]
+        return Path(tmp)
 
     def entries(self, root):
         return [
@@ -267,8 +103,9 @@ class CrashTests(unittest.TestCase):
         self.assertTrue(
             all(not row["previous_live"] for row in records(root) if row["op"] == "create")
         )
-        self.assertTrue(json.loads((root / "remote/peer.json").read_text())["live"])
-        self.assertFalse(any(row.get("id") == "peer" for row in records(root)))
+        self.assertTrue(self.peer["live"])
+        self.assertEqual(FakeCloud(root).boxes()[PEER], self.peer)
+        self.assertFalse(any(PEER in (row.get("id"), row.get("name")) for row in records(root)))
 
     def test_kill_at_lifecycle_and_result_boundaries(self):
         faults = (
@@ -281,7 +118,6 @@ class CrashTests(unittest.TestCase):
             "cleanup_confirmed",
             "result_write",
             "result_flush",
-            "result_before_fsync",
             "result_fsync",
             "before_result_committed",
         )
@@ -365,7 +201,7 @@ class CrashTests(unittest.TestCase):
             restarted = self.invoke(root)
             self.assertEqual(restarted.returncode, 23)
             self.assertEqual(self.entries(root)[0]["phase"], "cleanup_confirmed")
-            self.assertFalse(any(box["live"] for box in remote(root) if box["id"] != "peer"))
+            self.assertFalse(any(box["live"] for box in remote(root) if box != self.peer))
             self.assert_safety(root)
 
     def test_provider_without_lookup_requires_manual_evidence(self):
@@ -380,10 +216,9 @@ class CrashTests(unittest.TestCase):
             self.assertIn("no verified automatic recovery contract", restarted.stderr)
             state = self.entries(root)[0]
             self.assertIsNone(state["provider_identity"])
-            for path in (root / "remote").glob("benchpress-*.json"):
-                box = json.loads(path.read_text())
-                box["live"] = False
-                durable_json(path, box)
+            cloud = FakeCloud(root)
+            for name in cloud.live():
+                cloud.delete(name)
             result = subprocess.run(
                 [
                     sys.executable,
@@ -456,7 +291,7 @@ class CrashTests(unittest.TestCase):
             self.assertTrue(
                 all(state["phase"] == "result_committed" for state in self.entries(root))
             )
-            self.assertFalse(any(box["live"] for box in remote(root) if box["id"] != "peer"))
+            self.assertFalse(any(box["live"] for box in remote(root) if box != self.peer))
 
     def test_malformed_state_blocks_before_any_provider_call(self):
         for corruption in ("json", "phase", "identity", "experiment", "missing_id"):
@@ -516,7 +351,7 @@ class CrashTests(unittest.TestCase):
             before = len([row for row in records(root) if row["op"] == "create"])
             restarted = self.invoke(root, mode="burst")
             self.assertEqual(restarted.returncode, 23)
-            self.assertFalse(any(box["live"] for box in remote(root) if box["id"] != "peer"))
+            self.assertFalse(any(box["live"] for box in remote(root) if box != self.peer))
             self.assertEqual(len([row for row in records(root) if row["op"] == "create"]), before)
             # A worker killed before dispatch may have an empty lookup. It stays
             # pending while positively identified allocations are cleaned first.
@@ -533,6 +368,32 @@ class CrashTests(unittest.TestCase):
 class JournalTests(unittest.TestCase):
     def journal(self, tmp):
         return AllocationJournal(Path(tmp), {"experiment_id": "0" * 32})
+
+    def test_one_blocked_allocation_does_not_stop_recovery_of_the_others(self):
+        """Entries recover in allocation ID order, so block every position in turn."""
+        for blocked in ({0}, {1}, {2}, {0, 2}):
+            with self.subTest(blocked=blocked), tempfile.TemporaryDirectory() as tmp:
+                cloud = FakeCloud(Path(tmp))
+                out = Path(tmp) / "experiment"
+                out.mkdir()
+                journal = self.journal(out)
+                for block in range(3):
+                    journal.begin("modal", {"app": "fake"}, "burst", "token", block)
+                names = sorted(entry.state["name"] for entry in journal.entries)
+                lost = {names[index] for index in blocked}
+                for name in names:
+                    if name not in lost:
+                        cloud.create(name, "modal")
+                restarted = self.journal(out)
+                self.assertEqual([entry.state["name"] for entry in restarted.entries], names)
+                with cloud.installed(), self.assertRaises(RecoveryBlocked) as raised:
+                    restarted.recover()
+                self.assertEqual(cloud.live(), [])
+                phases = {entry.state["name"]: entry.state["phase"] for entry in restarted.entries}
+                for name in names:
+                    expected = "create_pending" if name in lost else "cleanup_confirmed"
+                    self.assertEqual(phases[name], expected)
+                    self.assertEqual(name in str(raised.exception), name in lost)
 
     def test_intent_sync_order_and_failures_prevent_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1134,7 +995,7 @@ if __name__ == "__main__":
     if "--worker" in sys.argv:
         parser = argparse.ArgumentParser()
         parser.add_argument("--worker", type=Path)
-        parser.add_argument("--fault", default="none")
+        parser.add_argument("--fault")
         parser.add_argument("--lookup", default="normal")
         parser.add_argument("--mode", default="standard")
         parser.add_argument("--provider", default="modal")

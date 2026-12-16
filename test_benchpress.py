@@ -15,19 +15,15 @@ from xml.etree import ElementTree
 import benchpress
 import report as report_package
 import scenarios
+from fakecloud import stage_payload
 from report.model import build_summary_rows
 from source import source_sha256
 
 
-def stage_payload(tmp):
+def stage_payload_with_npm(tmp):
     root = Path(tmp)
-    for name in ("fixture.mjs", "run.mjs", "cores-worker.mjs"):
-        shutil.copyfile(benchpress.PAYLOAD / name, root / name)
-    subprocess.run(["node", "fixture.mjs"], cwd=root, check=True)
-    shutil.copytree(benchpress.PAYLOAD / "install-package", root / "package")
-    subprocess.run(["tar", "-czf", "install-package.tgz", "package"], cwd=root, check=True)
-    node = Path(shutil.which("node")).resolve()
-    (root / "node").symlink_to(node)
+    stage_payload(root)
+    node = (root / "node").resolve()
     npm_candidates = [
         node.parent.parent / "lib/node_modules/npm",
         Path("/opt/homebrew/lib/node_modules/npm"),
@@ -106,7 +102,7 @@ class WorkloadTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "requires Node.js")
     def test_payload_validates_and_rejects_a_bad_checksum(self):
         with tempfile.TemporaryDirectory() as tmp:
-            has_npm = stage_payload(tmp)
+            has_npm = stage_payload_with_npm(tmp)
             # run.mjs names shared temp paths after the token, so parallel runs need their own.
             token = uuid.uuid4().hex
             node = subprocess.check_output(

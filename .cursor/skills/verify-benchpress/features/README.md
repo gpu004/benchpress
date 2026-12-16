@@ -40,6 +40,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 ## Features
 
 - [Report from fixture](./report-from-fixture.md) — offline report generation from sanitized pilot rows.
+- [Offline run](./offline-run.md) — `run` against a local fake provider, with crash faults and recovery.
 - [Unit and property tests](./unit-and-property-tests.md) — local unittest + hegel suite.
 - [Resolve cleanup](./resolve-cleanup.md) — operator receipt for a saved cleanup warning.
 - [Reconcile allocation](./reconcile-allocation.md) — operator receipt for a blocked allocation journal entry.

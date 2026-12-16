@@ -55,5 +55,5 @@ baseline = "ty-baseline.json"
 python-version = "3.15"
 
 [tool.ty.src]
-include = ["*.py", "report"]
+include = ["*.py", "report", "fakecloud"]
 exclude = ["results", ".venv"]

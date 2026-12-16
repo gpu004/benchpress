@@ -50,7 +50,7 @@ grep -q 'plots/one-cold-wall.svg' "$PROOF/report.md" \
 [[ "$(cat "$PROOF/exit_code.txt")" == "0" ]] \
   || { echo "drive-report: non-zero exit" >&2; exit 1; }
 
-python3 - <<'PY' "$PROOF/report.json"
+uv run --locked python - <<'PY' "$PROOF/report.json"
 import json, sys
 payload = json.loads(open(sys.argv[1]).read())
 assert payload["source_sha256"].startswith("e42b9c4c"), payload["source_sha256"]

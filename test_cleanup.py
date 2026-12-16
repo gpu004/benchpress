@@ -7,16 +7,15 @@ import sys
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from itertools import chain, repeat
 from pathlib import Path
-from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import allocation
 import lifecycle
 import scenarios
+from fakecloud import PEER, FakeCloud
 
 # Late on January 1 in New York, already January 2 in UTC.
 START = datetime(2026, 1, 2, 3, tzinfo=UTC)
@@ -32,63 +31,13 @@ UNEXPECTED_CLOSE = {
 }
 
 
-class FakeSandbox:
-    version = "local-fake"
-    mutex = Lock()
-
-    def __init__(self, provider, config, name, *, root, fault, **kwargs):
-        self.root, self.fault, self.name, self.provider = root, fault, name, provider
-        self.id = None
-
-    def launch(self, timeout):
-        with self.mutex:
-            allocations = allocation.read_rows(self.root / "cloud.jsonl")
-            self.number = len(allocations) + 1
-            self.remote_id = f"box-{self.number}"
-            previous = sorted(path.name for path in self.root.glob("box-*"))
-            (self.root / self.remote_id).write_text(self.name)
-            with (self.root / "cloud.jsonl").open("a") as stream:
-                scenarios.write_attempt(
-                    stream,
-                    {
-                        "box": self.remote_id,
-                        "name": self.name,
-                        "provider": self.provider,
-                        "previous_live": previous,
-                    },
-                )
-        if self.number == 1 and self.fault == "creation_unconfirmed":
-            raise TimeoutError("fake create succeeded but its response was lost")
-        self.id = self.remote_id
-
-    def payload(self, filename, *values):
-        return [filename, *values]
-
-    def exec(self, argv, timeout):
-        if argv[0] == "machine.mjs":
-            return "BENCHPRESS_MACHINE {}"
-        if any("BENCHPRESS_PING" in str(value) for value in argv):
-            return f"BENCHPRESS_PING {argv[-1]}"
-        return "BENCHPRESS_RESULT " + json.dumps(
-            {
-                "workload": argv[-2],
-                "token": argv[-1],
-                "node": lifecycle.NODE,
-            }
-        )
-
-    def placement(self):
-        return {}
-
-    def close(self):
-        if self.number == 1 and self.fault == "failed":
-            raise OSError("fake delete failed; allocation remains live")
-        if self.number == 1 and self.fault == "creation_unconfirmed":
-            return "creation_unconfirmed"
-        if self.number == 1 and self.fault in UNEXPECTED_CLOSE:
-            return UNEXPECTED_CLOSE[self.fault]
-        (self.root / self.remote_id).unlink()
-        return "removed"
+# The fake's fault for each cleanup outcome the tests ask for.
+FAULTS = {
+    "failed": "cleanup_failed",
+    "creation_unconfirmed": "unconfirmed",
+    **dict.fromkeys(UNEXPECTED_CLOSE, "cleanup_unexpected"),
+    "wrong_result": "wrong_result",
+}
 
 
 def worker(root, fault):
@@ -108,9 +57,13 @@ def worker(root, fault):
         def now(cls, tz=None):
             return START.astimezone(tz) + timedelta(days=clock_day)
 
+    # Lookups fail, so automatic recovery can never stand in for the operator.
+    cloud = FakeCloud(
+        root, FAULTS.get(fault), lookup="error", unexpected=UNEXPECTED_CLOSE.get(fault)
+    )
     try:
         with (
-            patch.object(lifecycle, "Sandbox", partial(FakeSandbox, root=root, fault=fault)),
+            cloud.installed(),
             patch.object(scenarios, "datetime", Clock),
         ):
             scenarios.run_series(options, config)
@@ -150,8 +103,12 @@ class CleanupRestartTests(unittest.TestCase):
             timeout=30,
         )
 
+    @property
+    def cloud(self):
+        return FakeCloud(self.root)
+
     def allocations(self):
-        return allocation.read_rows(self.root / "cloud.jsonl")
+        return self.cloud.events("create")
 
     def rows(self):
         return allocation.read_rows(self.out / "attempts.jsonl")
@@ -163,7 +120,7 @@ class CleanupRestartTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["cleanup"], fault)
         self.assertEqual(len(self.allocations()), 1)
-        self.assertTrue((self.root / "box-1").exists())
+        self.assertEqual(self.cloud.live(), [rows[0]["name"]])
         return rows[0]
 
     def resolve_argv(self, row):
@@ -245,10 +202,20 @@ class CleanupRestartTests(unittest.TestCase):
             expected += [
                 (block, *pair) for block in range(day * 10, day * 10 + 10) for pair in pairs
             ]
-            for _ in range(2):
-                self.assertEqual(self.run_in_process(clock_day=day)[0], 0)
-                done = [(row["block"], row["workload"], row["provider"]) for row in self.rows()]
+            saved = None
+            # Each day's first attempt fails verification. The second run must not retry it.
+            for fault in ("wrong_result", "none"):
+                self.assertEqual(self.run_in_process(fault, clock_day=day)[0], 0)
+                rows = self.rows()
+                done = [(row["block"], row["workload"], row["provider"]) for row in rows]
                 self.assertEqual(sorted(done), sorted(expected))
+                failed = [row for row in rows if row["cold"]["status"] != "ok"]
+                self.assertEqual([row["cold"]["status"] for row in failed], ["failed"] * (day + 1))
+                self.assertIn("Unexpected token", failed[-1]["cold"]["error"])
+                self.assertEqual({row["cleanup"] for row in rows}, {"removed"})
+                self.assertEqual(self.cloud.live(), [])
+                self.assertIn(saved, (None, rows))
+                saved = rows
         self.assertEqual(len(self.allocations()), len(expected))
 
     def test_a_missed_day_is_not_made_up_later(self):
@@ -317,11 +284,11 @@ class CleanupRestartTests(unittest.TestCase):
                 self.save_options()
                 row = self.fail_first(fault)
                 before = (self.out / "attempts.jsonl").read_bytes()
-                peer = self.root / "unrelated-peer"
-                peer.write_text("another attempt")
+                peer = self.cloud.boxes()[PEER]
+                self.assertTrue(peer["live"])
                 # Operator verification/remediation happens outside the runner.
-                self.assertEqual((self.root / "box-1").read_text(), row["name"])
-                (self.root / "box-1").unlink()
+                self.assertEqual(self.cloud.live(), [row["name"]])
+                self.cloud.delete(row["name"])
                 result = subprocess.run(self.resolve_argv(row), capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 receipt = json.loads(result.stdout)
@@ -334,7 +301,7 @@ class CleanupRestartTests(unittest.TestCase):
                 self.assertEqual(receipt["resolved_by"], "test-operator")
                 self.assertTrue(datetime.fromisoformat(receipt["resolved_at"]).tzinfo)
                 self.assertEqual((self.out / "attempts.jsonl").read_bytes(), before)
-                self.assertEqual(peer.read_text(), "another attempt")
+                self.assertEqual(self.cloud.boxes()[PEER], peer)
                 self.assertEqual(len(self.allocations()), 1)
                 result = self.run_worker()
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -349,7 +316,7 @@ class CleanupRestartTests(unittest.TestCase):
     def test_reconcile_and_resolve_cleanup_share_receipt_and_preserve_measurement(self):
         row = self.fail_first()
         before = (self.out / "attempts.jsonl").read_bytes()
-        (self.root / "box-1").unlink()
+        self.cloud.delete(row["name"])
         result = subprocess.run(
             [
                 sys.executable,
@@ -550,7 +517,7 @@ class CleanupRestartTests(unittest.TestCase):
         self.assertEqual(self.run_worker().returncode, 0)
         self.assertEqual((self.out / "attempts.jsonl").read_bytes(), before)
         self.assertEqual(len(self.allocations()), 2)
-        self.assertFalse(list(self.root.glob("box-*")))
+        self.assertEqual(self.cloud.live(), [])
 
     def test_setup_error_stops_after_save_but_is_not_a_cleanup_warning(self):
         args = SimpleNamespace(out=self.out, **self.options)
@@ -559,6 +526,7 @@ class CleanupRestartTests(unittest.TestCase):
             "namespace": {"image": "fake-image", "size": "s"},
         }
         with (
+            self.cloud.installed(),
             patch.object(lifecycle, "Sandbox", side_effect=RuntimeError("setup unavailable")),
             self.assertRaisesRegex(RuntimeError, "setup or cleanup needs attention"),
         ):

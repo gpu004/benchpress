@@ -1,11 +1,11 @@
 ---
 name: verify-benchpress
-description: Drive the Benchpress CLI the way a user does — report generation from fixture rows, local tests, and (when credentials exist) smoke/prepare/pilot. Use when proving Benchpress behavior, validating report output, or checking a change did not break the harness CLI.
+description: Drive the Benchpress CLI the way a user does — report generation from fixture rows, offline runs with crash faults against a fake provider, local tests, and (when credentials exist) smoke/prepare/pilot. Use when proving Benchpress behavior, validating report output, or checking a change did not break the harness CLI.
 ---
 
 # Verify Benchpress
 
-Benchpress is a short-lived Python CLI (`benchpress.py`) that prepares cloud sandbox images, runs timed workloads, and writes reports. There is no web UI and no long-running local server. Primary offline verification is `report` against [`fixtures/pilot/`](../../../fixtures/pilot/). Cloud `smoke` / `prepare` / `run` need provider auth and are mapped separately.
+Benchpress is a short-lived Python CLI (`benchpress.py`) that prepares cloud sandbox images, runs timed workloads, and writes reports. There is no web UI and no long-running local server. Primary offline verification is `report` against [`fixtures/pilot/`](../../../fixtures/pilot/), and `run` against a local fake provider. Cloud `smoke` / `prepare` / `run` need provider auth and are mapped separately.
 
 ## Launch
 
@@ -50,6 +50,7 @@ Offline (default proof path):
 
 ```sh
 .cursor/skills/verify-benchpress/helpers/drive-report.sh
+.cursor/skills/verify-benchpress/helpers/drive-run.sh --mode standard --fault workload
 .cursor/skills/verify-benchpress/helpers/drive-tests.sh
 .cursor/skills/verify-benchpress/helpers/drive-resolve-cleanup.sh
 .cursor/skills/verify-benchpress/helpers/drive-reconcile.sh
@@ -63,8 +64,7 @@ cp fixtures/pilot/attempts.jsonl fixtures/pilot/experiment.json \
   "$BENCHPRESS_VERIFY_SCRATCH/report-fixture/"
 uv run --locked python benchpress.py report \
   "$BENCHPRESS_VERIFY_SCRATCH/report-fixture"
-uv run --locked --group dev python -m unittest \
-  test_benchpress test_providers test_allocation test_allocation_model test_cleanup test_architecture -v
+uv run --locked --group dev python -m unittest -v
 uv run --locked --group dev python test_properties.py
 ```
 
@@ -91,7 +91,7 @@ Standards:
 - For report: require `report.md`, `report.json`, `report.csv`, and at least one SVG under `plots/`.
 - For report content: require the pilot banner, a `tesser | one | cold` table row, wall p50 `5813.44` from the fixture, and `plots/one-cold-wall.svg`.
 - For resolve-cleanup / reconcile: seed scratch state, drive the CLI, and keep the receipt or allocation phase change under evidence.
-- Mocks are only acceptable inside the unit/property suite; do not mock providers when driving smoke/prepare/run.
+- Mocks are only acceptable inside the unit/property suite and `drive-run.sh`, whose output is labelled fake. Do not mock providers when driving smoke/prepare/run, and do not report an offline run as proof of them.
 - Credential-gated features that cannot run must be reported as failed/unreachable with the unmet precondition — do not mark them verified via a different path.
 
 ## Cleanup
@@ -111,6 +111,7 @@ All helpers are executable under `.cursor/skills/verify-benchpress/helpers/`:
 | `launch.sh` | Sync deps; allocate scratch + evidence; emit exports |
 | `doctor.sh` | Read-only readiness check |
 | `drive-report.sh` | Report against `fixtures/pilot/`; copy proof |
+| `drive-run.sh` | `run` then `report` against a fake provider, with an optional crash fault; copy journals, events, timeline |
 | `drive-tests.sh` | Unit + property tests; copy transcripts |
 | `drive-resolve-cleanup.sh` | Seed cleanup warning; drive `resolve-cleanup`; copy receipt |
 | `drive-reconcile.sh` | Seed allocation journal; drive `reconcile`; copy phase change |

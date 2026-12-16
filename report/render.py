@@ -180,6 +180,9 @@ def render_markdown(model):
     lines.append(f"- Image variant: {manifest.get('variant', 'default')}")
     lines.append(f"- {model['region_note']}")
     lines.append("")
+    if model["fake"]:
+        lines.append("OFFLINE FAKE PROVIDER. No cloud was used and these are not measurements.")
+        lines.append("")
     if manifest["pilot"] or not model["complete"]:
         lines.append(
             "Pilot or incomplete experiment. Do not use these samples for a public comparison."
@@ -404,6 +407,7 @@ def write_artifacts(model):
         "variant": model["manifest"].get("variant", "default"),
         "workloads": list(model["workloads"]),
         "pilot": model["manifest"]["pilot"],
+        "fake": model["fake"],
         "complete": model["complete"],
         "rows": summary_rows,
         "breakdowns": breakdowns,
