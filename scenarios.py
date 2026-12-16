@@ -22,10 +22,12 @@ from allocation import (
     write_attempt,
 )
 from constants import ARTIFACT_KEY, BURST_DEADLINE, DEADLINE, SERIES_BLOCKS, WORKLOADS
-from domain import CLEANUP_PROVEN, PROVIDERS, SCENARIOS
+from domain import PROVIDERS, SCENARIOS
 from lifecycle import NODE, run_mode
-from providers import PAYLOAD, ROOT, e2b_key
+from providers import PAYLOAD_FILES, ROOT, e2b_key
+from source import source_sha256
 
+# Everything that decides a measurement. A series refuses to resume when any of it changes.
 SOURCE_FILES = (
     "benchpress.py",
     "allocation.py",
@@ -33,13 +35,12 @@ SOURCE_FILES = (
     "domain.py",
     "lifecycle.py",
     "scenarios.py",
-    "stats.py",
+    "source.py",
     "providers.py",
-    "report/__init__.py",
-    "report/model.py",
-    "report/render.py",
+    ".claude/skills/tesser/benchpress.toml",
     ".node-version",
     "uv.lock",
+    *(f"payload/{name}" for name in PAYLOAD_FILES),
 )
 
 MODES = SCENARIOS
@@ -58,15 +59,7 @@ def schedule(providers, seed, blocks=SERIES_BLOCKS, workloads=WORKLOADS):
 
 
 def fingerprint():
-    digest = hashlib.sha256()
-    paths = [ROOT / name for name in SOURCE_FILES]
-    paths.append(ROOT / ".claude/skills/tesser/benchpress.toml")
-    paths += [
-        path for path in PAYLOAD.rglob("*") if path.is_file() and path.name != ".benchpress-variant"
-    ]
-    for path in sorted(paths):
-        digest.update(str(path.relative_to(ROOT)).encode() + b"\0" + path.read_bytes())
-    return digest.hexdigest()
+    return source_sha256(ROOT, SOURCE_FILES)
 
 
 def selected_workloads(args):
@@ -199,10 +192,6 @@ def run_burst(args, config):
                             flush=True,
                         )
                 require_cleanup_resolved(rows, args.out, journal)
-                if any(entry.state["phase"] not in CLEANUP_PROVEN for entry in journal.entries):
-                    raise RecoveryBlocked(
-                        "Burst cleanup is unresolved; inspect the allocation journal before continuing"
-                    )
 
 
 def run_series(args, config):

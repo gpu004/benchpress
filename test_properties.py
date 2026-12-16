@@ -17,6 +17,7 @@ from lifecycle import (
     summarize_timed_runs,
     verify,
 )
+from report.model import build_ratios
 from scenarios import schedule
 from stats import (
     RATIO_MIN_VERIFIED,
@@ -68,6 +69,26 @@ def test_ratio_ready_matches_threshold(tc):
         left >= RATIO_MIN_VERIFIED and right >= RATIO_MIN_VERIFIED and paired >= RATIO_MIN_VERIFIED
     )
     assert ratio_ready(left, right, paired) is expected
+
+
+@hegel.test(test_cases=10)
+def test_ratio_is_provider_over_tesser(tc):
+    """A provider k times slower than Tesser reads k; swapping the data reads 1/k."""
+    scale = tc.draw(gs.floats(min_value=1.5, max_value=20.0))
+    base = tc.draw(gs.lists(gs.floats(min_value=1.0, max_value=5_000.0), min_size=30, max_size=30))
+
+    def rows(walls):
+        return [{"block": b, "cold": {"status": "ok", "wall_ms": w}} for b, w in enumerate(walls)]
+
+    fast, slow = rows(base), rows([wall * scale for wall in base])
+    manifest = {"pilot": False, "providers": ["tesser", "modal"]}
+    for tesser, modal, expected in ((fast, slow, scale), (slow, fast, 1 / scale)):
+        groups = {("tesser", "one"): tesser, ("modal", "one"): modal}
+        (entry,), skips = build_ratios(groups, ("one",), manifest, True, "standard", DEADLINE_MS)
+        assert skips == []
+        assert math.isclose(entry["ratio"], expected)
+        assert entry["ratio_low"] <= entry["ratio"] * (1 + 1e-9)
+        assert entry["ratio_high"] >= entry["ratio"] * (1 - 1e-9)
 
 
 @hegel.test(test_cases=100)

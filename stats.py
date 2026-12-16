@@ -72,33 +72,27 @@ def verified_command_count(group):
     return total
 
 
-def verified_metric(group, phase, key):
+def verified_compute(group, phase):
+    """Guest compute per attempt. A failed command has no guest time, so an attempt
+    counts only when every command in the phase verified."""
     values, blocks = [], []
     for row in group:
-        if phase == "warm-first":
-            runs = warm_runs(row.get("warm"))
-            sample = runs[0] if runs else None
-        elif phase == "warm-median":
-            sample = row.get("warm")
+        warm = row.get("warm") or {}
+        if phase == "cold":
+            runs = [row["cold"]]
+        elif phase == "warm-first":
+            runs = warm_runs(warm)[:1]
         else:
-            sample = row.get(phase)
-        if not sample or sample.get("status") != "ok":
-            continue
-        if key == "wall_ms":
-            if phase == "warm-median":
-                value = sample.get("wall_median_ms", sample.get("wall_ms"))
-            elif phase == "warm-first":
-                value = sample.get("wall_ms")
-            else:
-                value = sample.get("wall_ms")
-            if value is None:
+            runs = warm_runs(warm)
+            if "runs" in warm and len(runs) < WARM_RUNS:
                 continue
-            values.append(value)
-            blocks.append(row["block"])
-            continue
-        guest = sample.get("guest") or {}
-        if key in guest:
-            values.append(guest[key])
+        timers = [
+            run["guest"]["compute_ms"]
+            for run in runs
+            if run.get("status") == "ok" and "compute_ms" in (run.get("guest") or {})
+        ]
+        if runs and len(timers) == len(runs):
+            values.append(statistics.median(timers))
             blocks.append(row["block"])
     return values, blocks
 

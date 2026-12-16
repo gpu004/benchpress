@@ -172,6 +172,7 @@ def render_markdown(model):
     )
     lines = ["# Benchpress results", ""]
     lines.append(f"- Source fingerprint: `{manifest['source_sha256']}`")
+    lines.append(f"- Report code fingerprint: `{model['report_sha256']}`")
     lines.append(f"- Date range: {date_stamp}")
     lines.append(f"- Price date: {price_stamp}")
     lines.append(f"- Client region: {model['region_value']}")
@@ -394,6 +395,7 @@ def write_artifacts(model):
 
     payload = {
         "source_sha256": model["manifest"]["source_sha256"],
+        "report_sha256": model["report_sha256"],
         "date_range": {"start": model["start_day"], "end": model["end_day"]},
         "price_dates": model["prices"],
         "client_region": model["manifest"].get("client_region"),

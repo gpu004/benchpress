@@ -25,6 +25,9 @@ check stops existing, so this table cannot claim an enforcement that was deleted
 | A crash at any lifecycle boundary converges without touching peer boxes | 3 | `test_allocation.py::test_kill_at_lifecycle_and_result_boundaries`, `test_allocation.py::test_recovery_interruption_converges_and_preserves_peers` |
 | An unrecorded box blocks every later launch | 3 | `test_allocation_model.py::test_unrecorded_box_blocks_launch`, `test_allocation_model.py::test_model_detects_the_original_missing_journal_bug` |
 | A saved cleanup warning blocks restarts until an exact receipt exists | 3 | TLA+ `models/cleanup-restart` via `models/check.sh` (the unguarded config must fail); `test_cleanup.py::test_saved_warnings_block_repeated_child_process_restarts` |
+| A result row and its directory entry are synced before the attempt counts as saved | 3 | `test_allocation.py::test_result_row_is_synced_with_its_directory_before_return` |
+| A cleanup result the harness doesn't expect counts as failed and blocks later launches | 3 | `test_cleanup.py::test_unexpected_cleanup_result_blocks_later_launches`, `test_providers.py::test_smoke_keeps_an_existing_box_but_trusts_no_unknown_cleanup_result` |
+| Cleanup is claimed only for a box this attempt provably created | 3 | `test_providers.py::OwnershipTests` |
 | Receipts bind to one exact allocation; mismatches cannot authorize cleanup | 3 | `test_allocation.py::test_shared_receipt_identity_mismatch_cannot_authorize_cleanup`, `test_cleanup.py::test_resolution_is_exact_and_uncertain_outcomes_stay_blocked` |
 | Malformed journal or results block before any provider call | 3 | `test_allocation.py::test_malformed_state_blocks_before_any_provider_call` |
 
@@ -32,10 +35,18 @@ check stops existing, so this table cannot claim an enforcement that was deleted
 
 | Rule | Layer | Held by |
 |---|---|---|
-| Every source file feeds the experiment fingerprint | 2 | `test_architecture.py::test_fingerprint_covers_every_source_module` |
+| Every Python source and payload file is fingerprinted | 2 | `test_architecture.py::test_fingerprint_covers_every_source_module`, `test_architecture.py::test_fingerprint_covers_every_payload_file` |
+| Measurement code never depends on report-only code | 2 | `test_architecture.py::test_fingerprints_follow_imports`, `test_architecture.py::test_cli_reaches_report_code_only_to_report` |
+| Only measurement source changes the experiment fingerprint; a stray file or report edit does not | 3 | `test_benchpress.py::test_only_measurement_source_changes_the_fingerprint` |
+| Images contain only the fingerprinted payload files (Modal, E2B, Namespace) | 3 | `test_providers.py::test_every_image_ships_exactly_the_payload_files` |
+| A changed configuration or fingerprint blocks resume | 3 | `test_cleanup.py::test_changed_configuration_or_source_blocks_resume` |
+| Three daily runs cover each scheduled attempt exactly once, ten blocks a day | 3 | `test_cleanup.py::test_three_daily_runs_cover_the_series_exactly_once`, `test_cleanup.py::test_a_missed_day_is_not_made_up_later` |
 | Paired samples never truncate silently | 2 | ruff `B905`: every `zip` declares `strict=True` |
 | Failures count as the deadline in wall latency | 3 | `test_benchpress.py::test_report_counts_failures_as_deadline`, `test_properties.py::test_censored_wall_counts_failures_as_deadline` |
 | A fast wrong answer is a failure | 3 | `lifecycle.verify`; `test_benchpress.py::test_payload_validates_and_rejects_a_bad_checksum` |
+| A warm median covers every warm command, and only verified ones have guest time | 3 | `test_benchpress.py::test_warm_compute_uses_verified_commands_only` |
+| Billable time includes the warm commands and excludes metadata and cleanup | 3 | `test_benchpress.py::test_trial_runs_multiple_warm_commands` |
+| Ratios are provider over Tesser | 3 | `test_properties.py::test_ratio_is_provider_over_tesser` |
 | No headline ratio without 29 verified attempts and 29 pairs | 3 | `test_benchpress.py::test_ratio_threshold_requires_29_verified_and_pairs`, `test_properties.py::test_ratio_ready_matches_threshold` |
 | E2B keys never reach error text | 3 | `test_properties.py::test_error_text_redacts_e2b_tokens`, `test_properties.py::test_error_text_redacts_env_api_key` |
 

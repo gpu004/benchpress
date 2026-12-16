@@ -12,16 +12,39 @@ import unittest
 from pathlib import Path
 
 import allocation
+import report
+import scenarios
 from domain import CLEANUP_PROVEN, TRANSITIONS, Cleanup, Phase
-from scenarios import SOURCE_FILES
+from providers import PAYLOAD_FILES
 
 ROOT = Path(__file__).resolve().parent
-SOURCES = sorted(
-    path
-    for path in [*ROOT.glob("*.py"), *ROOT.glob("report/*.py")]
-    if not path.name.startswith("test_")
-)
-LOCAL_MODULES = {path.stem for path in ROOT.glob("*.py")} | {"report"}
+
+
+def python_files():
+    """Every Python file in the repository, at any depth, without asking git."""
+    for directory, names, files in ROOT.walk():
+        names[:] = [
+            name
+            for name in names
+            if not name.startswith(".")
+            and name not in ("node_modules", "__pycache__")
+            and directory / name != ROOT / "results"
+        ]
+        yield from (directory / name for name in files if name.endswith(".py"))
+
+
+def relative(path):
+    return str(path.relative_to(ROOT))
+
+
+def module(path):
+    """The top-level name that imports this file."""
+    return path.relative_to(ROOT).with_suffix("").parts[0]
+
+
+PYTHON_FILES = sorted(python_files())
+SOURCES = [path for path in PYTHON_FILES if not path.name.startswith("test_")]
+LOCAL_MODULES = {module(path) for path in PYTHON_FILES}
 # Values that only ever name a phase or a cleanup outcome, never anything else.
 RESERVED_LITERALS = {member.value for member in Phase} | {
     Cleanup.CREATION_UNCONFIRMED.value,
@@ -41,16 +64,63 @@ def imported_modules(path):
             yield node.module.split(".")[0]
 
 
-def relative(path):
-    return str(path.relative_to(ROOT))
-
-
 class Architecture(unittest.TestCase):
     def test_fingerprint_covers_every_source_module(self):
-        """A source file outside SOURCE_FILES could change without changing the
-        experiment fingerprint, so a resumed run would mix two harness versions."""
-        missing = sorted(set(map(relative, SOURCES)) - set(SOURCE_FILES))
-        self.assertEqual(missing, [], "add these to scenarios.SOURCE_FILES")
+        """A measurement file outside scenarios.SOURCE_FILES could change mid-series and
+        mix two harness versions. Report-only files belong in report.SOURCE_FILES."""
+        listed = {*scenarios.SOURCE_FILES, *report.SOURCE_FILES}
+        missing = sorted(set(map(relative, SOURCES)) - listed)
+        self.assertEqual(missing, [], "add these to scenarios or report SOURCE_FILES")
+
+    def test_fingerprint_covers_every_payload_file(self):
+        """A payload file outside PAYLOAD_FILES is neither shipped nor fingerprinted."""
+        ignored = {".DS_Store", ".benchpress-variant"}
+        payload = ROOT / "payload"
+        present = {
+            str(path.relative_to(payload))
+            for path in payload.rglob("*")
+            if path.is_file() and path.name not in ignored
+        }
+        self.assertEqual(present, set(PAYLOAD_FILES), "update providers.PAYLOAD_FILES")
+
+    def test_fingerprints_follow_imports(self):
+        """Each fingerprint covers what its files import, so measurement cannot come to
+        depend on report-only code. benchpress.py imports both sides to dispatch them."""
+        for files in (scenarios.SOURCE_FILES, report.SOURCE_FILES):
+            for name in files:
+                if not name.endswith(".py") or name == "benchpress.py":
+                    continue
+                imported = set(imported_modules(ROOT / name))
+                needed = {relative(path) for path in PYTHON_FILES if module(path) in imported}
+                self.assertLessEqual(needed, set(files), f"{name} imports an unlisted file")
+
+    def test_cli_reaches_report_code_only_to_report(self):
+        """benchpress.py is measurement source, yet it imports report-only code."""
+        report_only = {
+            module(ROOT / name) for name in set(report.SOURCE_FILES) - set(scenarios.SOURCE_FILES)
+        }
+        cli = tree(ROOT / "benchpress.py")
+        names = {
+            alias.asname or alias.name
+            for node in ast.walk(cli)
+            if isinstance(node, ast.Import | ast.ImportFrom)
+            for alias in node.names
+            if (getattr(node, "module", None) or alias.name).split(".")[0] in report_only
+        }
+        (branch,) = (
+            node.body
+            for node in ast.walk(cli)
+            if isinstance(node, ast.If) and ast.unparse(node.test) == "args.action == 'report'"
+        )
+
+        def uses(nodes):
+            found = (node for top in nodes for node in ast.walk(top))
+            return [
+                node.lineno for node in found if isinstance(node, ast.Name) and node.id in names
+            ]
+
+        self.assertEqual(uses([cli]), uses(branch))
+        self.assertTrue(uses(branch), "the report command no longer reaches report code")
 
     def test_vocabulary_modules_are_pure(self):
         """domain.py and constants.py are data: no I/O, clocks, or harness imports."""
@@ -62,8 +132,10 @@ class Architecture(unittest.TestCase):
     def test_report_and_stats_run_offline(self):
         """Reports are rebuilt from saved rows; they must never reach providers,
         sessions, or the journal."""
-        offline = {"constants", "domain", "stats", "report"}
-        for path in [ROOT / "stats.py", *ROOT.glob("report/*.py")]:
+        offline = {"constants", "domain", "source", "stats", "report"}
+        for path in SOURCES:
+            if module(path) not in {"source", "stats", "report"}:
+                continue
             local = set(imported_modules(path)) & LOCAL_MODULES
             self.assertLessEqual(local, offline, f"{relative(path)} imports {local - offline}")
 

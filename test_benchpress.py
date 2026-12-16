@@ -8,10 +8,15 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree
 
 import benchpress
+import report as report_package
+import scenarios
+from report.model import build_summary_rows
+from source import source_sha256
 
 
 def stage_payload(tmp):
@@ -35,6 +40,32 @@ def stage_payload(tmp):
     (root / "node_modules").mkdir()
     shutil.copytree(npm_root, root / "node_modules" / "npm")
     return True
+
+
+class FingerprintTests(unittest.TestCase):
+    def test_only_measurement_source_changes_the_fingerprint(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(scenarios, "ROOT", Path(tmp)):
+            root = Path(tmp)
+            for name in {*scenarios.SOURCE_FILES, *report_package.SOURCE_FILES}:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(benchpress.ROOT / name, root / name)
+            before = scenarios.fingerprint()
+            (root / "payload/.DS_Store").write_text("Finder")
+            for name in ("stats.py", "report/__init__.py", "report/model.py", "report/render.py"):
+                (root / name).write_text("# changed\n")
+            self.assertEqual(scenarios.fingerprint(), before)
+            for name in (
+                "lifecycle.py",
+                "constants.py",
+                "uv.lock",
+                "payload/run.mjs",
+                ".node-version",
+                ".claude/skills/tesser/benchpress.toml",
+            ):
+                with self.subTest(name):
+                    before = scenarios.fingerprint()
+                    (root / name).write_text("# changed\n")
+                    self.assertNotEqual(scenarios.fingerprint(), before)
 
 
 class WorkloadTests(unittest.TestCase):
@@ -236,6 +267,9 @@ class WorkloadTests(unittest.TestCase):
                 benchpress.report(root)
             report = json.loads((root / "report.json").read_text())
             self.assertEqual(report["source_sha256"], "abc123fingerprint")
+            stamp = source_sha256(benchpress.ROOT, report_package.SOURCE_FILES)
+            self.assertEqual(report["report_sha256"], stamp)
+            self.assertIn(f"Report code fingerprint: `{stamp}`", (root / "report.md").read_text())
             self.assertEqual(report["date_range"], {"start": "2026-11-11", "end": "2026-11-12"})
             self.assertEqual(report["price_dates"], ["2026-11-11"])
             self.assertIn("us-east", report["client_region_limitation"])
@@ -448,15 +482,43 @@ class WorkloadTests(unittest.TestCase):
                     self.assertEqual(interval.get("x1"), median.get("x1"))
                     self.assertEqual(interval.get("x2"), median.get("x1"))
 
+    def test_warm_compute_uses_verified_commands_only(self):
+        def run(compute, status="ok"):
+            guest = {"guest": {"compute_ms": compute}} if status == "ok" else {}
+            return {"status": status, "wall_ms": 1.0, **guest}
+
+        legacy = {**run(40.0), "wall_ms": 2.0}
+        failed = run(0, "failed")
+        for name, warm, first, median in (
+            ("all verified", {"runs": [run(90.0), run(10.0), run(20.0)]}, 90.0, 20.0),
+            ("first failed", {"runs": [failed, run(10.0), run(20.0)]}, None, None),
+            ("later failed", {"runs": [run(90.0), failed, run(20.0)]}, 90.0, None),
+            ("one missing", {"runs": [run(90.0), run(20.0)]}, 90.0, None),
+            ("not run", {"status": "not_run"}, None, None),
+            ("single run before WARM_RUNS existed", legacy, 40.0, 40.0),
+        ):
+            with self.subTest(name):
+                cold = {"status": "ok", "wall_ms": 1.0}
+                row = {"block": 0, "cold": cold, "warm": {"status": "ok", **warm}}
+                summary = build_summary_rows({("modal", "one"): [row]}, benchpress.DEADLINE_MS)
+                compute = {item["phase"]: item["guest_compute_p50_ms"] for item in summary}
+                self.assertEqual(
+                    compute, {"cold": None, "warm-first": first, "warm-median": median}
+                )
+
     def test_trial_runs_multiple_warm_commands(self):
         calls = []
+        clock = [0.0]
+
+        def spend(seconds):
+            clock[0] += seconds
 
         class Box:
             version = "test"
             id = "fake-box"
 
             def launch(self, timeout):
-                time.sleep(0.01)
+                spend(1)
 
             def exec(self, argv, timeout):
                 calls.append(argv)
@@ -465,12 +527,14 @@ class WorkloadTests(unittest.TestCase):
                     part == benchpress.PING or (isinstance(part, str) and "BENCHPRESS_PING" in part)
                     for part in argv
                 ):
+                    spend(0.5)
                     return f"BENCHPRESS_PING {token}\n"
                 if argv[1:2] == ["machine.mjs"] or (
                     len(argv) >= 2 and str(argv[1]).endswith("machine.mjs")
                 ):
-                    time.sleep(0.02)
+                    spend(100)
                     return "BENCHPRESS_MACHINE {}\n"
+                spend(10)
                 return 'BENCHPRESS_RESULT {"workload":"token","token":"%s","node":"%s"}\n' % (
                     token,
                     benchpress.NODE,
@@ -480,14 +544,17 @@ class WorkloadTests(unittest.TestCase):
                 return ["node", script, *args]
 
             def placement(self):
-                time.sleep(0.02)
+                spend(100)
                 return {}
 
             def close(self):
-                time.sleep(0.03)
+                spend(100)
                 return "removed"
 
-        with patch("lifecycle.Sandbox", return_value=Box()):
+        with (
+            patch("lifecycle.Sandbox", return_value=Box()),
+            patch("lifecycle.time", SimpleNamespace(monotonic=lambda: clock[0])),
+        ):
             row = benchpress.run_mode(
                 "modal", {"usd_per_hour": 36.0}, "standard", workload="token", block=0
             )
@@ -511,8 +578,9 @@ class WorkloadTests(unittest.TestCase):
         self.assertGreaterEqual(len(calls), 1 + benchpress.EXEC_PROBE_RUNS + benchpress.WARM_RUNS)
         ping_calls = [argv for argv in calls if benchpress.PING in argv]
         self.assertGreaterEqual(len(ping_calls), 1 + benchpress.EXEC_PROBE_RUNS)
-        self.assertLess(row["billable_seconds"], row["lifecycle_seconds"])
-        self.assertGreater(row["overhead_seconds"], 0)
+        # Launch, six pings, and one cold plus three warm commands; not metadata or cleanup.
+        self.assertEqual(row["billable_seconds"], 1 + 6 * 0.5 + 4 * 10)
+        self.assertEqual(row["overhead_seconds"], 300)
         self.assertAlmostEqual(
             row["estimated_usd"] + row.get("unused", 0),
             row["billable_seconds"] / 3600 * 36.0,

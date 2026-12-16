@@ -24,7 +24,7 @@ from stats import (
     ratio_ready,
     spread_ms,
     verified_command_count,
-    verified_metric,
+    verified_compute,
     warm_runs,
 )
 
@@ -100,8 +100,7 @@ def build_summary_rows(groups, deadline_ms):
         _, cost_value, full_cost_value = _group_costs(group)
         for phase in REPORT_PHASES:
             wall_values, wall_blocks = censored_wall(group, phase, deadline_ms=deadline_ms)
-            compute_phase = "warm-first" if phase.startswith("warm") else phase
-            compute_values, compute_blocks = verified_metric(group, compute_phase, "compute_ms")
+            compute_values, compute_blocks = verified_compute(group, phase)
             wall_stats = bootstrap_median(wall_values, wall_blocks)
             compute_stats = bootstrap_median(compute_values, compute_blocks)
             wall_p90 = percentile(wall_values, 0.90) if wall_values else None

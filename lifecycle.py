@@ -13,7 +13,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 
 from constants import BURST_DEADLINE, DEADLINE, DEADLINE_MS, EXEC_PROBE_RUNS, WARM_RUNS
-from domain import RESUME_SUPPORT, Cleanup, Phase
+from domain import CLEANUP_WARNINGS, RESUME_SUPPORT, Cleanup, Phase
 from providers import ROOT, Sandbox
 
 NODE = (ROOT / ".node-version").read_text().strip()
@@ -106,10 +106,10 @@ def deadline(seconds):
         signal.signal(signal.SIGALRM, previous)
 
 
-def summarize_timed_runs(runs, *, guest_from_first=False):
+def summarize_timed_runs(runs):
     walls = [censored_run_wall(run) for run in runs]
     first_wall = walls[0]
-    summary = {
+    return {
         "status": "ok"
         if all(run["status"] == "ok" for run in runs)
         else next((run["status"] for run in runs if run["status"] != "ok"), "failed"),
@@ -120,13 +120,6 @@ def summarize_timed_runs(runs, *, guest_from_first=False):
         "wall_min_ms": min(walls),
         "error": next((run.get("error") for run in runs if run.get("error")), None),
     }
-    if guest_from_first:
-        summary["guest"] = runs[0].get("guest")
-    return summary
-
-
-def summarize_warm(runs):
-    return summarize_timed_runs(runs, guest_from_first=True)
 
 
 def apply_cost(row, config, *, cold_started, billable_ended):
@@ -349,9 +342,16 @@ class Session:
             and self.allocation.state["phase"] == Phase.CREATE_PENDING
         ):
             self.allocation.allocated(self.box.id)
+        # Anything else close() returns proves nothing, so it must block like a failure.
+        known = {Cleanup.REMOVED, *CLEANUP_WARNINGS}
+        if not self.allocation:
+            known.add(Cleanup.EXISTING_BOX_KEPT)
         try:
             with self._guard(35):
-                row["cleanup"] = self.box.close()
+                outcome = self.box.close()
+            if outcome not in known:
+                raise RuntimeError(f"Unexpected cleanup result: {outcome!r}")
+            row["cleanup"] = outcome
         except Exception as error:
             row.update(cleanup=Cleanup.FAILED, cleanup_error=error_text(error))
         row["box_id"] = self.box.id
@@ -386,7 +386,7 @@ class Session:
             )
             return True
         elif op == "warm":
-            row["warm"] = summarize_warm(
+            row["warm"] = summarize_timed_runs(
                 [
                     self.exec_workload(f"warm{index}")
                     for index in range(step.get("count", WARM_RUNS))

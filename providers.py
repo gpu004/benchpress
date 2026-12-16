@@ -13,6 +13,17 @@ from domain import RESUME_SUPPORT, Cleanup, Phase
 
 ROOT = Path(__file__).resolve().parent
 PAYLOAD = ROOT / "payload"
+# The files prepare ships and the fingerprint covers, so a stray file can do neither.
+PAYLOAD_FILES = (
+    "Dockerfile",
+    "cores-worker.mjs",
+    "fixture.mjs",
+    "install-package/index.js",
+    "install-package/package.json",
+    "machine.mjs",
+    "prepare.sh",
+    "run.mjs",
+)
 VARIANTS = ("default", "large")
 TTL = 360
 
@@ -360,7 +371,9 @@ def prepare(provider, settings, name, *, variant="default"):
         return {"snapshot": snapshot, "variant": variant}
     with TemporaryDirectory(prefix="benchpress-image-") as tmp:
         payload = Path(tmp) / PAYLOAD.name
-        shutil.copytree(PAYLOAD, payload)
+        for filename in PAYLOAD_FILES:
+            (payload / filename).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(PAYLOAD / filename, payload / filename)
         (payload / ".benchpress-variant").write_text(variant + "\n")
         if provider == "namespace":
             command(
@@ -389,14 +402,8 @@ def prepare(provider, settings, name, *, variant="default"):
         # E2B clears /tmp between COPY and RUN layers, so stage under /opt.
         # Copy install-package to its own dest so the directory name is kept
         # (COPY dir dest/ otherwise flattens contents into dest).
-        files: list[str | Path] = [
-            "prepare.sh",
-            "fixture.mjs",
-            "run.mjs",
-            "machine.mjs",
-            "cores-worker.mjs",
-            ".benchpress-variant",
-        ]
+        files: list[str | Path] = [name for name in PAYLOAD_FILES if "/" not in name]
+        files.append(".benchpress-variant")
         template = (
             Template(file_context_path=payload)
             .from_image("node:26.13.1-trixie-slim")

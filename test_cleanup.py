@@ -6,18 +6,30 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import chain, repeat
 from pathlib import Path
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 import allocation
 import lifecycle
 import scenarios
+
+# Late on January 1 in New York, already January 2 in UTC.
+START = datetime(2026, 1, 2, 3, tzinfo=UTC)
+START_DATE = "2026-01-01"
+
+
+# None of these proves what happened to a box the journal says was created.
+UNEXPECTED_CLOSE = {
+    "returns none": None,
+    "returns not_run": "not_run",
+    "returns unknown": "gone",
+    "returns kept": "existing_box_kept",
+}
 
 
 class FakeSandbox:
@@ -73,6 +85,8 @@ class FakeSandbox:
             raise OSError("fake delete failed; allocation remains live")
         if self.number == 1 and self.fault == "creation_unconfirmed":
             return "creation_unconfirmed"
+        if self.number == 1 and self.fault in UNEXPECTED_CLOSE:
+            return UNEXPECTED_CLOSE[self.fault]
         (self.root / self.remote_id).unlink()
         return "removed"
 
@@ -80,18 +94,19 @@ class FakeSandbox:
 def worker(root, fault):
     values = json.loads((root / "options.json").read_text())
     clock_day = values.pop("clock_day", 0)
+    modal_config = values.pop("modal_config", {})
     if values.get("start_date"):
         values["start_date"] = datetime.fromisoformat(values["start_date"]).date()
     options = SimpleNamespace(out=root / "experiment", **values)
     config = {
-        "modal": {"app": "fake-app", "image": "fake-image"},
+        "modal": {"app": "fake-app", "image": "fake-image", **modal_config},
         "namespace": {"image": "fake-image", "size": "s"},
     }
 
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return super().now(tz) + timedelta(days=clock_day)
+            return START.astimezone(tz) + timedelta(days=clock_day)
 
     try:
         with (
@@ -200,15 +215,91 @@ class CleanupRestartTests(unittest.TestCase):
                     self.assertEqual((self.out / "attempts.jsonl").read_bytes(), before)
 
     def test_warning_from_previous_day_blocks_before_schedule(self):
-        self.options.update(
-            pilot=False,
-            start_date=datetime.now(ZoneInfo("America/New_York")).date().isoformat(),
-        )
+        self.options.update(pilot=False, start_date=START_DATE)
         self.save_options()
         self.fail_first()
         self.options["clock_day"] = 1
         self.save_options()
         self.assert_blocked()
+
+    def run_in_process(self, fault="none", **options):
+        self.options.update(options)
+        self.save_options()
+        with patch("builtins.print") as output:
+            status = worker(self.root, fault)
+        return status, str(output.call_args)
+
+    def test_three_daily_runs_cover_the_series_exactly_once(self):
+        workloads, providers = ["token", "one"], ["modal", "namespace"]
+        self.options.update(
+            pilot=False, start_date=START_DATE, workloads=workloads, providers=providers
+        )
+        for day in (-1, 3):
+            status, message = self.run_in_process(clock_day=day)
+            self.assertEqual(status, 23)
+            self.assertIn("Run once per Eastern calendar day", message)
+        self.assertEqual(self.allocations(), [])
+        pairs = [(workload, provider) for workload in workloads for provider in providers]
+        expected = []
+        for day in range(3):
+            expected += [
+                (block, *pair) for block in range(day * 10, day * 10 + 10) for pair in pairs
+            ]
+            for _ in range(2):
+                self.assertEqual(self.run_in_process(clock_day=day)[0], 0)
+                done = [(row["block"], row["workload"], row["provider"]) for row in self.rows()]
+                self.assertEqual(sorted(done), sorted(expected))
+        self.assertEqual(len(self.allocations()), len(expected))
+
+    def test_a_missed_day_is_not_made_up_later(self):
+        self.options.update(pilot=False, start_date=START_DATE, providers=["modal"])
+        for day in (0, 2):
+            self.assertEqual(self.run_in_process(clock_day=day)[0], 0)
+        blocks = sorted(row["block"] for row in self.rows())
+        self.assertEqual(blocks, [*range(10), *range(20, 30)])
+
+    def test_unexpected_cleanup_result_blocks_later_launches(self):
+        # Namespace first: it has no automatic recovery, so a restart stays local.
+        standard = {"mode": "standard", "providers": ["namespace"], "workloads": ["token", "one"]}
+        burst = {"mode": "burst", "providers": ["namespace", "modal"]}
+        for options, launched in ((standard, 1), (burst, 2)):
+            for fault in UNEXPECTED_CLOSE:
+                with (
+                    self.subTest(mode=options["mode"], fault=fault),
+                    tempfile.TemporaryDirectory() as tmp,
+                ):
+                    self.root = Path(tmp)
+                    self.out = self.root / "experiment"
+                    for attempt in (fault, "none"):
+                        status, message = self.run_in_process(attempt, **options)
+                        self.assertEqual(status, 23)
+                        self.assertIn("Unresolved cleanup", message)
+                        self.assertEqual(len(self.allocations()), launched)
+                    (row,) = [row for row in self.rows() if row["cleanup"] != "removed"]
+                    self.assertEqual(row["cleanup"], "failed")
+                    self.assertIn("Unexpected cleanup result", row["cleanup_error"])
+
+    def test_changed_configuration_or_source_blocks_resume(self):
+        self.assertEqual(self.run_in_process()[0], 0)
+        before = self.allocations()
+        original = {**self.options, "modal_config": {}}
+        for change in (
+            {"seed": 1},
+            {"workloads": ["one"]},
+            {"variant": "large"},
+            {"client_region": "eu-west"},
+            {"start_date": START_DATE},
+            {"modal_config": {"image": "rebuilt-image"}},
+            {"modal_config": {"usd_per_hour": 1.0}},
+        ):
+            with self.subTest(change=change):
+                status, message = self.run_in_process(**{**original, **change})
+                self.assertEqual(status, 23)
+                self.assertIn("configuration changed", message)
+        with patch.object(scenarios, "fingerprint", return_value="edited"):
+            self.assertEqual(self.run_in_process(**original)[0], 23)
+        self.assertEqual(self.allocations(), before)
+        self.assertEqual(self.run_in_process(**original)[0], 0)
 
     def test_warning_blocks_before_changed_provider_and_workload_filters(self):
         row = self.fail_first()

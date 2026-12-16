@@ -583,6 +583,19 @@ class JournalTests(unittest.TestCase):
                         )
                     create.assert_not_called()
 
+    def test_result_row_is_synced_with_its_directory_before_return(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "attempts.jsonl"
+            synced = []
+
+            def sync(fd):
+                synced.append((os.fstat(fd).st_ino, path.read_text()))
+
+            with path.open("a") as stream, patch.object(allocation.os, "fsync", sync):
+                allocation.write_attempt(stream, {"block": 0})
+            row = '{"block": 0}\n'
+            self.assertEqual(synced, [(p.stat().st_ino, row) for p in (path, Path(tmp))])
+
     def test_manual_receipt_failure_leaves_allocation_blocked(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
