@@ -439,7 +439,11 @@ class AllocationJournal:
                     )
         blocked = []
         for entry in self.entries:
-            self.apply_cleanup_receipt(entry)
+            try:
+                self.apply_cleanup_receipt(entry)
+            except RecoveryBlocked as error:
+                blocked.append(str(error))
+                continue
             if entry.state["phase"] in CLEANUP_PROVEN:
                 continue
             result = entry.state.get("result")

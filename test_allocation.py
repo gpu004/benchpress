@@ -5,7 +5,9 @@ outside the experiment directory; no credentials or cloud requests are used.
 """
 
 import argparse
+import contextlib
 import fcntl
+import itertools
 import json
 import os
 import signal
@@ -394,6 +396,38 @@ class JournalTests(unittest.TestCase):
                     expected = "create_pending" if name in lost else "cleanup_confirmed"
                     self.assertEqual(phases[name], expected)
                     self.assertEqual(name in str(raised.exception), name in lost)
+
+    def test_lost_receipt_or_saved_warning_does_not_stop_recovery_of_the_others(self):
+        for problem, position in itertools.product(("lost receipt", "saved warning"), range(3)):
+            with (
+                self.subTest(problem=problem, position=position),
+                tempfile.TemporaryDirectory() as tmp,
+            ):
+                cloud = FakeCloud(Path(tmp))
+                out = Path(tmp) / "experiment"
+                out.mkdir()
+                journal = self.journal(out)
+                durable_json(out / "experiment.json", {"experiment_id": journal.experiment_id})
+                for block in range(3):
+                    journal.begin("modal", {"app": "fake"}, "burst", "token", block)
+                entries = sorted(journal.entries, key=lambda entry: entry.state["name"])
+                stuck = entries.pop(position)
+                for entry in entries:
+                    cloud.create(entry.state["name"], "modal")
+                if problem == "lost receipt":
+                    allocation_id = stuck.state["allocation_id"]
+                    allocation.reconcile_manual(
+                        out, allocation_id, actor="operator", evidence="terminal"
+                    )
+                    (out / f"cleanup-resolutions/{allocation_id}.json").unlink()
+                    outcome = self.assertRaisesRegex(RecoveryBlocked, "invalid cleanup receipt")
+                else:
+                    row = self.result_row(stuck, "creation_unconfirmed")
+                    stuck.save(result=row)
+                    outcome = contextlib.nullcontext()  # the saved row blocks scheduling later
+                with cloud.installed(), outcome:
+                    self.journal(out).recover()
+                self.assertEqual(cloud.live(), [])
 
     def test_intent_sync_order_and_failures_prevent_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
